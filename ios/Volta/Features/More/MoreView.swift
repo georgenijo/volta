@@ -107,6 +107,7 @@ struct MoreView: View {
         Section(title: "Vehicle", items: [
             Item(symbol: "battery.100percent.bolt", tint: link, title: "Battery health", slug: "battery-health", route: .batteryHealth),
             Item(symbol: "thermometer.medium", tint: link, title: "Battery climate", slug: "battery-climate", route: .batteryClimate),
+            Item(symbol: "battery.75percent", tint: link, title: "Battery care", slug: "battery-care", route: .batteryCare),
             Item(symbol: "circle.circle", tint: link, title: "Tires", slug: "tires", route: .tires),
             Item(symbol: "wrench.and.screwdriver", tint: link, title: "Maintenance", slug: "maintenance", route: .maintenance),
             Item(symbol: "cpu", tint: link, title: "Firmware tracker", slug: "firmware", route: .firmware),
