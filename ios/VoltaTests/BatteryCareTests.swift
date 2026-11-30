@@ -235,6 +235,7 @@ final class BatteryCareTests: XCTestCase {
         let source = IdleWindowSource(idles: [stop(8, hoursAgo: 5, hours: 1, from: 60, to: 60)], failsBeforeWindow: true)
         let snapshot = try await BatteryCareView.fetch(source: source, vehicleID: MockDataSource.vehicleID, now: now)
         XCTAssertFalse(snapshot.isComplete)
+        XCTAssertTrue(snapshot.chargesComplete, "an idle failure doesn't make charge counts partial")
         XCTAssertEqual(minutes(snapshot.care, 50), 60, accuracy: 1e-6)
     }
 }

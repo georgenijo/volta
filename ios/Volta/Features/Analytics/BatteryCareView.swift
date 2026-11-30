@@ -8,6 +8,8 @@ struct BatteryCareView: View {
     struct Snapshot: Sendable {
         var care: BatteryCare
         var isComplete: Bool = true
+        /// Every charge page loaded: charging zeros are facts only then.
+        var chargesComplete: Bool = true
     }
 
     @Environment(\.dataSource) private var dataSource
@@ -16,10 +18,10 @@ struct BatteryCareView: View {
     @State private var state: Loadable<Snapshot> = .loading
 
     private var care: BatteryCare? { state.value?.care }
-    /// Every page of history loaded; zero counts are only claimed when it did.
-    private var isComplete: Bool { state.value?.isComplete ?? true }
+    /// Every charge page loaded; zero session counts are only claimed when it did.
+    private var chargesComplete: Bool { state.value?.chargesComplete ?? true }
     private var noSessionsLine: String {
-        isComplete ? "No completed charging sessions in the past year."
+        chargesComplete ? "No completed charging sessions in the past year."
                    : "No completed charging sessions loaded; the history is partial."
     }
     private var hasContent: Bool { care.map { !$0.isEmpty } ?? false }
@@ -201,11 +203,11 @@ struct BatteryCareView: View {
             ScreenKit.Metric(label: "Completed", value: "\(care.sessions)", caption: "in the past year")
             ScreenKit.Metric(label: "Added", value: care.averageAdded.map { "+" + VoltaFormat.number($0, digits: 0) } ?? "—",
                              unit: care.averageAdded == nil ? nil : "pts",
-                             caption: care.addedSessions > 0 ? "average over \(care.addedSessions) of \(care.sessions) with both levels" : care.sessions == 0 ? "no sessions" : "no session with both levels gained charge")
+                             caption: care.addedSessions > 0 ? "average over \(care.addedSessions) of \(care.sessions) with both levels" : care.sessions == 0 ? (chargesComplete ? "no sessions" : "history partial") : "no session with both levels gained charge")
             ScreenKit.Metric(label: "DC fast", value: "\(care.fastSessions)",
                              caption: care.sessions > 0 ? "\(VoltaFormat.number(Double(care.fastSessions) / Double(care.sessions) * 100, digits: 0))% of sessions" : nil)
-            ScreenKit.Metric(label: "To 100%", value: care.endsRecorded > 0 || (care.sessions == 0 && isComplete) ? "\(care.fullCharges)" : "—",
-                             caption: care.sessions == 0 ? (isComplete ? "no sessions" : "history partial") : care.endsRecorded > 0 ? "of \(care.endsRecorded) with an end level" : "end levels not recorded")
+            ScreenKit.Metric(label: "To 100%", value: care.endsRecorded > 0 || (care.sessions == 0 && chargesComplete) ? "\(care.fullCharges)" : "—",
+                             caption: care.sessions == 0 ? (chargesComplete ? "no sessions" : "history partial") : care.endsRecorded > 0 ? "of \(care.endsRecorded) with an end level" : "end levels not recorded")
         }
         .voltaFocusIn(1)
     }
@@ -229,7 +231,7 @@ struct BatteryCareView: View {
         do { b = try await before } catch is CancellationError { throw CancellationError() } catch { b = nil }
         let earlier = from.flatMap { cutoff in b?.items.first { $0.start < cutoff } }
         return Snapshot(care: BatteryCare(idles: BatteryCare.stops(i.items, earlier: earlier), charges: c.items, from: from, now: now),
-                        isComplete: i.isComplete && c.isComplete && (from == nil || b != nil))
+                        isComplete: i.isComplete && c.isComplete && (from == nil || b != nil), chargesComplete: c.isComplete)
     }
 
     private func load() async {
