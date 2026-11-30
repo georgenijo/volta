@@ -10,6 +10,11 @@ struct BatteryCareView: View {
         var isComplete: Bool = true
         /// Every charge page loaded: charging zeros are facts only then.
         var chargesComplete: Bool = true
+        /// Every idle page and the stop running into the year loaded: parked
+        /// zeros are facts only then.
+        var idlesComplete: Bool = true
+
+        var copy: Copy { Copy(care: care, isComplete: isComplete, chargesComplete: chargesComplete, idlesComplete: idlesComplete) }
     }
 
     @Environment(\.dataSource) private var dataSource
@@ -18,12 +23,6 @@ struct BatteryCareView: View {
     @State private var state: Loadable<Snapshot> = .loading
 
     private var care: BatteryCare? { state.value?.care }
-    /// Every charge page loaded; zero session counts are only claimed when it did.
-    private var chargesComplete: Bool { state.value?.chargesComplete ?? true }
-    private var noSessionsLine: String {
-        chargesComplete ? "No completed charging sessions in the past year."
-                   : "No completed charging sessions loaded; the history is partial."
-    }
     private var hasContent: Bool { care.map { !$0.isEmpty } ?? false }
 
     var body: some View {
@@ -35,18 +34,18 @@ struct BatteryCareView: View {
                                  tint: ScreenKit.amber)
                 }
                 if snapshot.care.isEmpty {
-                    EmptyState(systemImage: "battery.75percent", title: "No battery history yet",
-                               message: "Parked stops and completed charging sessions from the past year show how the battery is kept.")
+                    EmptyState(systemImage: "battery.75percent", title: snapshot.copy.emptyTitle,
+                               message: snapshot.copy.emptyMessage)
                         .padding(.top, 60)
                 } else {
-                    parked(snapshot.care)
-                    chargeTo(snapshot.care)
+                    parked(snapshot.care, snapshot.copy)
+                    chargeTo(snapshot.care, snapshot.copy)
                 }
             }
         } secondary: {
-            if hasContent, let care {
-                plugIn(care)
-                sessions(care)
+            if hasContent, let snapshot = state.value {
+                plugIn(snapshot.care, snapshot.copy)
+                sessions(snapshot.care, snapshot.copy)
                 Text("Lithium-ion cells age a little faster when they sit full or nearly empty for long stretches. These figures are your recorded habits, not a measurement of battery wear; Battery health tracks the estimated capacity.")
                     .font(.footnote).foregroundStyle(ScreenKit.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -60,7 +59,7 @@ struct BatteryCareView: View {
     // MARK: Parked
 
     @ViewBuilder
-    private func parked(_ care: BatteryCare) -> some View {
+    private func parked(_ care: BatteryCare, _ copy: Copy) -> some View {
         Card(padding: 20) {
             VStack(alignment: .leading, spacing: 14) {
                 SectionLabel("Parked at \(BatteryCare.highLevel)% or more", trailing: "12 months")
@@ -95,8 +94,7 @@ struct BatteryCareView: View {
                             .font(.footnote).foregroundStyle(ScreenKit.secondary)
                     }
                 } else {
-                    Text(care.hasParkedTime ? "No parked stop recorded a battery level in the past year, so the time in each band is unknown."
-                                            : "No parked stops recorded in the past year.")
+                    Text(copy.noParkedLevelLine)
                         .font(.subheadline).foregroundStyle(ScreenKit.secondary)
                 }
                 if care.unknownMinutes > 0 {
@@ -120,7 +118,7 @@ struct BatteryCareView: View {
     // MARK: Charging levels
 
     @ViewBuilder
-    private func chargeTo(_ care: BatteryCare) -> some View {
+    private func chargeTo(_ care: BatteryCare, _ copy: Copy) -> some View {
         Card(padding: 20) {
             VStack(alignment: .leading, spacing: 14) {
                 SectionLabel("Usual charge limit", trailing: care.acSessions > 0 ? "\(care.acSessions) AC sessions" : nil)
@@ -130,11 +128,11 @@ struct BatteryCareView: View {
                         .font(.subheadline).foregroundStyle(ScreenKit.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("No AC session recorded an end level in the past year.")
+                    Text(copy.noLimitLine)
                         .font(.subheadline).foregroundStyle(ScreenKit.secondary)
                 }
                 levelChart(BatteryCare.occupiedSpan(care.chargeTo), tint: ScreenKit.green, title: "Charged to")
-                Text(fullChargeLine(care))
+                Text(copy.fullChargeLine)
                     .font(.footnote).foregroundStyle(ScreenKit.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -142,29 +140,8 @@ struct BatteryCareView: View {
         .voltaFocusIn(1)
     }
 
-    private func fullChargeLine(_ care: BatteryCare) -> String {
-        guard care.sessions > 0 else { return noSessionsLine }
-        guard care.endsRecorded > 0 else { return "No session recorded an end level, so charges to 100% are unknown." }
-        let line: String
-        if care.fullCharges > 0, let last = care.lastFullCharge {
-            let times = care.fullCharges == 1 ? "1 charge" : "\(care.fullCharges) charges"
-            line = "\(times) to 100%, the last \(last.formatted(.dateTime.month(.abbreviated).day()))."
-        } else {
-            line = "No recorded charge to 100% in the past year."
-        }
-        return [line, BatteryCare.coverage(care.endsRecorded, of: care.sessions, level: "an end level")].compactMap { $0 }.joined(separator: " ")
-    }
-
-    private func lowPlugInLine(_ care: BatteryCare) -> String {
-        guard care.sessions > 0 else { return noSessionsLine }
-        guard care.startsRecorded > 0 else { return "No session recorded a start level." }
-        let line = care.lowPlugIns == 0 ? "No recorded session started below \(BatteryCare.lowLevel)%."
-            : "\(care.lowPlugIns) session\(care.lowPlugIns == 1 ? "" : "s") started below \(BatteryCare.lowLevel)%."
-        return [line, BatteryCare.coverage(care.startsRecorded, of: care.sessions, level: "a start level")].compactMap { $0 }.joined(separator: " ")
-    }
-
     @ViewBuilder
-    private func plugIn(_ care: BatteryCare) -> some View {
+    private func plugIn(_ care: BatteryCare, _ copy: Copy) -> some View {
         Card(padding: 20) {
             VStack(alignment: .leading, spacing: 14) {
                 SectionLabel("Plugged in at", trailing: care.startsRecorded > 0 ? "\(care.startsRecorded) sessions" : nil)
@@ -175,7 +152,7 @@ struct BatteryCareView: View {
                 }
                 // Ink: a start level is neither energy going in nor a warning.
                 levelChart(BatteryCare.occupiedSpan(care.plugIn), tint: Color.voltaTextPrimary.opacity(0.85), title: "Plugged in at")
-                Text(lowPlugInLine(care))
+                Text(copy.lowPlugInLine)
                     .font(.footnote).foregroundStyle(care.lowPlugIns == 0 ? ScreenKit.secondary : ScreenKit.amber)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -198,16 +175,14 @@ struct BatteryCareView: View {
         }
     }
 
-    private func sessions(_ care: BatteryCare) -> some View {
+    private func sessions(_ care: BatteryCare, _ copy: Copy) -> some View {
         ScreenKit.MetricGroup(title: "Sessions") {
-            ScreenKit.Metric(label: "Completed", value: "\(care.sessions)", caption: "in the past year")
+            ScreenKit.Metric(label: "Completed", value: "\(care.sessions)", caption: copy.completedCaption)
             ScreenKit.Metric(label: "Added", value: care.averageAdded.map { "+" + VoltaFormat.number($0, digits: 0) } ?? "—",
-                             unit: care.averageAdded == nil ? nil : "pts",
-                             caption: care.addedSessions > 0 ? "average over \(care.addedSessions) of \(care.sessions) with both levels" : care.sessions == 0 ? (chargesComplete ? "no sessions" : "history partial") : "no session with both levels gained charge")
+                             unit: care.averageAdded == nil ? nil : "pts", caption: copy.addedCaption)
             ScreenKit.Metric(label: "DC fast", value: "\(care.fastSessions)",
                              caption: care.sessions > 0 ? "\(VoltaFormat.number(Double(care.fastSessions) / Double(care.sessions) * 100, digits: 0))% of sessions" : nil)
-            ScreenKit.Metric(label: "To 100%", value: care.endsRecorded > 0 || (care.sessions == 0 && chargesComplete) ? "\(care.fullCharges)" : "—",
-                             caption: care.sessions == 0 ? (chargesComplete ? "no sessions" : "history partial") : care.endsRecorded > 0 ? "of \(care.endsRecorded) with an end level" : "end levels not recorded")
+            ScreenKit.Metric(label: "To 100%", value: copy.fullChargesValue, caption: copy.fullChargesCaption)
         }
         .voltaFocusIn(1)
     }
@@ -230,8 +205,9 @@ struct BatteryCareView: View {
         let b: Page<IdleSummary>?
         do { b = try await before } catch is CancellationError { throw CancellationError() } catch { b = nil }
         let earlier = from.flatMap { cutoff in b?.items.first { $0.start < cutoff } }
+        let idlesComplete = i.isComplete && (from == nil || b != nil)
         return Snapshot(care: BatteryCare(idles: BatteryCare.stops(i.items, earlier: earlier), charges: c.items, from: from, now: now),
-                        isComplete: i.isComplete && c.isComplete && (from == nil || b != nil), chargesComplete: c.isComplete)
+                        isComplete: idlesComplete && c.isComplete, chargesComplete: c.isComplete, idlesComplete: idlesComplete)
     }
 
     private func load() async {
@@ -253,4 +229,97 @@ struct BatteryCareView: View {
 #Preview("Empty") {
     NavigationStack { BatteryCareView() }
         .environment(\.dataSource, MockDataSource(empty: true))
+}
+
+extension BatteryCareView {
+    /// The page's words for what was and wasn't found. A zero or a "none" is a
+    /// fact about the year only when that history loaded in full; otherwise it is
+    /// said of the loaded part, and a count is a lower bound.
+    struct Copy: Equatable, Sendable {
+        var care: BatteryCare
+        var isComplete: Bool
+        var chargesComplete: Bool
+        var idlesComplete: Bool
+
+        var emptyTitle: String { isComplete ? "No battery history yet" : "No battery history loaded" }
+        var emptyMessage: String {
+            isComplete ? "Parked stops and completed charging sessions from the past year show how the battery is kept."
+                       : "Not every stop or session from the past year could be loaded, so there may be history that isn't shown."
+        }
+
+        /// Shown in place of the band chart when no parked time has a level.
+        var noParkedLevelLine: String {
+            switch (care.hasParkedTime, idlesComplete) {
+            case (true, true): "No parked stop recorded a battery level in the past year, so the time in each band is unknown."
+            case (true, false): "No loaded parked stop recorded a battery level, so the time in each band is unknown; the history is partial."
+            case (false, true): "No parked stops recorded in the past year."
+            case (false, false): "No parked stops loaded; the history is partial."
+            }
+        }
+
+        var noSessionsLine: String {
+            chargesComplete ? "No completed charging sessions in the past year."
+                            : "No completed charging sessions loaded; the history is partial."
+        }
+
+        /// Shown in place of the usual limit when no AC session has an end level.
+        var noLimitLine: String {
+            chargesComplete ? "No AC session recorded an end level in the past year."
+                            : "No loaded AC session recorded an end level; the history is partial."
+        }
+
+        var fullChargeLine: String {
+            guard care.sessions > 0 else { return noSessionsLine }
+            guard care.endsRecorded > 0 else {
+                return chargesComplete ? "No session recorded an end level, so charges to 100% are unknown."
+                                       : "No loaded session recorded an end level, so charges to 100% are unknown; the history is partial."
+            }
+            let line: String
+            if care.fullCharges > 0, let last = care.lastFullCharge {
+                let times = care.fullCharges == 1 ? "1 charge" : "\(care.fullCharges) charges"
+                let date = last.formatted(.dateTime.month(.abbreviated).day())
+                line = chargesComplete ? "\(times) to 100%, the last \(date)."
+                                       : "At least \(times) to 100%, the latest loaded \(date)."
+            } else {
+                line = chargesComplete ? "No recorded charge to 100% in the past year."
+                                       : "No loaded session charged to 100%; the history is partial."
+            }
+            return [line, BatteryCare.coverage(care.endsRecorded, of: care.sessions, level: "an end level")].compactMap { $0 }.joined(separator: " ")
+        }
+
+        var lowPlugInLine: String {
+            guard care.sessions > 0 else { return noSessionsLine }
+            guard care.startsRecorded > 0 else {
+                return chargesComplete ? "No session recorded a start level." : "No loaded session recorded a start level; the history is partial."
+            }
+            let low = BatteryCare.lowLevel
+            let line: String
+            if care.lowPlugIns == 0 {
+                line = chargesComplete ? "No recorded session started below \(low)%." : "No loaded session started below \(low)%; the history is partial."
+            } else {
+                let count = "\(care.lowPlugIns) session\(care.lowPlugIns == 1 ? "" : "s")"
+                line = chargesComplete ? "\(count) started below \(low)%." : "At least \(count) started below \(low)%."
+            }
+            return [line, BatteryCare.coverage(care.startsRecorded, of: care.sessions, level: "a start level")].compactMap { $0 }.joined(separator: " ")
+        }
+
+        var completedCaption: String { chargesComplete ? "in the past year" : "loaded; history partial" }
+
+        var addedCaption: String {
+            if care.addedSessions > 0 { return "average over \(care.addedSessions) of \(care.sessions) with both levels" }
+            if care.sessions == 0 { return chargesComplete ? "no sessions" : "history partial" }
+            return chargesComplete ? "no session with both levels gained charge" : "no loaded session with both levels gained charge"
+        }
+
+        /// The 100% count, or a dash when it can't be known.
+        var fullChargesValue: String {
+            care.endsRecorded > 0 || (care.sessions == 0 && chargesComplete) ? "\(care.fullCharges)" : "—"
+        }
+
+        var fullChargesCaption: String {
+            if care.sessions == 0 { return chargesComplete ? "no sessions" : "history partial" }
+            guard care.endsRecorded > 0 else { return "end levels not recorded" }
+            return chargesComplete ? "of \(care.endsRecorded) with an end level" : "of \(care.endsRecorded) loaded with an end level"
+        }
+    }
 }

@@ -236,7 +236,69 @@ final class BatteryCareTests: XCTestCase {
         let snapshot = try await BatteryCareView.fetch(source: source, vehicleID: MockDataSource.vehicleID, now: now)
         XCTAssertFalse(snapshot.isComplete)
         XCTAssertTrue(snapshot.chargesComplete, "an idle failure doesn't make charge counts partial")
+        XCTAssertFalse(snapshot.idlesComplete)
         XCTAssertEqual(minutes(snapshot.care, 50), 60, accuracy: 1e-6)
+    }
+
+    func testPartialChargePagingQualifiesTheChargingZeros() async throws {
+        // One DC session loads, then the cursor repeats: older sessions, maybe AC ones to 100%, are missing.
+        let source = IdleWindowSource(idles: [stop(8, hoursAgo: 5, hours: 1, from: 60, to: 60)],
+                                      charges: [charge(1, from: 40, to: 80, fast: true)], repeatsChargeCursor: true)
+        let snapshot = try await BatteryCareView.fetch(source: source, vehicleID: MockDataSource.vehicleID, now: now)
+        XCTAssertFalse(snapshot.chargesComplete)
+        XCTAssertTrue(snapshot.idlesComplete)
+        XCTAssertFalse(snapshot.isComplete)
+        XCTAssertEqual(snapshot.care.sessions, 1)
+        let copy = snapshot.copy
+        XCTAssertEqual(copy.noLimitLine, "No loaded AC session recorded an end level; the history is partial.")
+        XCTAssertEqual(copy.fullChargeLine, "No loaded session charged to 100%; the history is partial.")
+        XCTAssertEqual(copy.lowPlugInLine, "No loaded session started below 20%; the history is partial.")
+        XCTAssertEqual(copy.completedCaption, "loaded; history partial")
+        XCTAssertEqual(copy.fullChargesCaption, "of 1 loaded with an end level")
+        for line in [copy.noLimitLine, copy.fullChargeLine, copy.lowPlugInLine] {
+            XCTAssertFalse(line.contains("in the past year"), "a partial history makes no claim about the year: \(line)")
+        }
+    }
+
+    func testCompleteHistoryStatesTheYear() {
+        let copy = BatteryCareView.Copy(care: care(charges: [charge(1, from: 40, to: 80, fast: true)]),
+                                        isComplete: true, chargesComplete: true, idlesComplete: true)
+        XCTAssertEqual(copy.noLimitLine, "No AC session recorded an end level in the past year.")
+        XCTAssertEqual(copy.fullChargeLine, "No recorded charge to 100% in the past year.")
+        XCTAssertEqual(copy.lowPlugInLine, "No recorded session started below 20%.")
+        XCTAssertEqual(copy.completedCaption, "in the past year")
+        XCTAssertEqual(copy.noParkedLevelLine, "No parked stops recorded in the past year.")
+    }
+
+    func testPartialCountsAreLowerBounds() {
+        let c = care(charges: [charge(1, from: 10, to: 100), charge(2, daysAgo: 2, from: 30, to: 70)])
+        let partial = BatteryCareView.Copy(care: c, isComplete: false, chargesComplete: false, idlesComplete: true)
+        XCTAssertTrue(partial.fullChargeLine.hasPrefix("At least 1 charge to 100%, the latest loaded "), partial.fullChargeLine)
+        XCTAssertEqual(partial.lowPlugInLine, "At least 1 session started below 20%.")
+        let complete = BatteryCareView.Copy(care: c, isComplete: true, chargesComplete: true, idlesComplete: true)
+        XCTAssertTrue(complete.fullChargeLine.hasPrefix("1 charge to 100%, the last "), complete.fullChargeLine)
+        XCTAssertEqual(complete.lowPlugInLine, "1 session started below 20%.")
+    }
+
+    func testAnEmptyPartialSnapshotSaysNothingLoaded() {
+        let empty = BatteryCareView.Snapshot(care: care(), isComplete: false, chargesComplete: false, idlesComplete: false)
+        XCTAssertTrue(empty.care.isEmpty)
+        XCTAssertEqual(empty.copy.emptyTitle, "No battery history loaded")
+        XCTAssertEqual(empty.copy.noParkedLevelLine, "No parked stops loaded; the history is partial.")
+        XCTAssertEqual(empty.copy.noSessionsLine, "No completed charging sessions loaded; the history is partial.")
+        XCTAssertEqual(empty.copy.fullChargesValue, "—", "zero 100% charges isn't claimed from a partial history")
+        XCTAssertEqual(BatteryCareView.Snapshot(care: care()).copy.emptyTitle, "No battery history yet")
+        XCTAssertEqual(BatteryCareView.Snapshot(care: care()).copy.fullChargesValue, "0")
+    }
+
+    func testPartialIdlesQualifyTheUnknownParkedLine() {
+        let c = care(idles: [stop(1, hoursAgo: 5, hours: 2, from: nil, to: nil)])
+        let partial = BatteryCareView.Copy(care: c, isComplete: false, chargesComplete: true, idlesComplete: false)
+        XCTAssertEqual(partial.noParkedLevelLine,
+                       "No loaded parked stop recorded a battery level, so the time in each band is unknown; the history is partial.")
+        let complete = BatteryCareView.Copy(care: c, isComplete: true, chargesComplete: true, idlesComplete: true)
+        XCTAssertEqual(complete.noParkedLevelLine,
+                       "No parked stop recorded a battery level in the past year, so the time in each band is unknown.")
     }
 }
 
@@ -246,6 +308,9 @@ private struct IdleWindowSource: VoltaDataSource {
     let base = MockDataSource()
     let idles: [IdleSummary]
     var failsBeforeWindow = false
+    var charges: [ChargeSummary] = []
+    /// After the first page, keep returning the same cursor: paging stops partial.
+    var repeatsChargeCursor = false
 
     func idles(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<IdleSummary> {
         if failsBeforeWindow, range.from == nil { throw URLError(.timedOut) }
@@ -253,7 +318,9 @@ private struct IdleWindowSource: VoltaDataSource {
             .sorted { $0.start > $1.start }
         return Page(items: items, nextCursor: nil)
     }
-    func charges(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<ChargeSummary> { Page(items: [], nextCursor: nil) }
+    func charges(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<ChargeSummary> {
+        Page(items: cursor == nil ? charges : [], nextCursor: repeatsChargeCursor ? "again" : nil)
+    }
     func drives(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<DriveSummary> { try await base.drives(vehicleID: vehicleID, range: range, cursor: cursor) }
     func vehicles() async throws -> [Vehicle] { try await base.vehicles() }
     func status(vehicleID: Int) async throws -> VehicleStatus { try await base.status(vehicleID: vehicleID) }
