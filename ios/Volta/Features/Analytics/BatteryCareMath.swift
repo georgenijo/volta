@@ -11,6 +11,9 @@ import Foundation
 /// that part of the line passes through. A stop with one valid level holds it; a
 /// stop with none counts as unknown time, never as any band.
 ///
+/// A stop or session that appears twice (a pager can return a page again before
+/// it stops) is counted once, by id.
+///
 /// Charge figures come from sessions that completed inside the window (start at
 /// or after `from`, end between start and `now`). A level outside 0…100 is
 /// treated as not recorded. Each figure counts only the sessions that recorded
@@ -104,6 +107,7 @@ struct BatteryCare: Equatable, Sendable {
     }
 
     init(idles: [IdleSummary], charges: [ChargeSummary], from: Date?, now: Date) {
+        let idles = Self.unique(idles), charges = Self.unique(charges)
         var minutes = Array(repeating: 0.0, count: Self.bandEdges.count - 1)
         var unknown = 0.0
         for stop in idles {
@@ -194,6 +198,12 @@ struct BatteryCare: Equatable, Sendable {
     /// "8 of 12 sessions recorded an end level." when only some did; nil when all did.
     static func coverage(_ recorded: Int, of total: Int, level: String) -> String? {
         recorded < total ? "\(recorded) of \(total) sessions recorded \(level)." : nil
+    }
+
+    /// The first of each id, in order.
+    static func unique<T: Identifiable>(_ items: [T]) -> [T] {
+        var seen = Set<T.ID>()
+        return items.filter { seen.insert($0.id).inserted }
     }
 
     static func median(_ values: [Int]) -> Double? {

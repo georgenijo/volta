@@ -251,8 +251,8 @@ final class BatteryCareTests: XCTestCase {
         XCTAssertEqual(snapshot.care.sessions, 1)
         let copy = snapshot.copy
         XCTAssertEqual(copy.noLimitLine, "No loaded AC session recorded an end level; the history is partial.")
-        XCTAssertEqual(copy.fullChargeLine, "No loaded session charged to 100%; the history is partial.")
-        XCTAssertEqual(copy.lowPlugInLine, "No loaded session started below 20%; the history is partial.")
+        XCTAssertEqual(copy.fullChargeLine, "No loaded session with an end level reached 100%; the history is partial.")
+        XCTAssertEqual(copy.lowPlugInLine, "No loaded session with a start level started below 20%; the history is partial.")
         XCTAssertEqual(copy.completedCaption, "loaded; history partial")
         XCTAssertEqual(copy.fullChargesCaption, "of 1 loaded with an end level")
         for line in [copy.noLimitLine, copy.fullChargeLine, copy.lowPlugInLine] {
@@ -353,6 +353,40 @@ final class BatteryCareTests: XCTestCase {
         XCTAssertEqual(complete.fullChargesCaption, "end levels not recorded")
     }
 
+    func testPartialZerosAreScopedToSessionsWithTheLevel() {
+        // One session has both levels; the other recorded neither.
+        let c = care(charges: [charge(1, from: 40, to: 80), charge(2, daysAgo: 2, from: nil, to: nil)])
+        let partial = BatteryCareView.Copy(care: c, isComplete: false, chargesComplete: false, idlesComplete: true)
+        XCTAssertEqual(partial.fullChargeLine,
+                       "No loaded session with an end level reached 100%; the history is partial. 1 of 2 sessions recorded an end level.")
+        XCTAssertEqual(partial.lowPlugInLine,
+                       "No loaded session with a start level started below 20%; the history is partial. 1 of 2 sessions recorded a start level.")
+        let complete = BatteryCareView.Copy(care: c, isComplete: true, chargesComplete: true, idlesComplete: true)
+        XCTAssertEqual(complete.fullChargeLine, "No recorded charge to 100% in the past year. 1 of 2 sessions recorded an end level.")
+        XCTAssertEqual(complete.lowPlugInLine, "No recorded session started below 20%. 1 of 2 sessions recorded a start level.")
+    }
+
+    func testARepeatedStopOrSessionCountsOnce() {
+        let full = charge(1, from: 10, to: 100), parked = stop(1, hoursAgo: 5, hours: 2, from: 60, to: 60)
+        let c = care(idles: [parked, parked], charges: [full, full])
+        XCTAssertEqual(c.sessions, 1)
+        XCTAssertEqual(c.fullCharges, 1)
+        XCTAssertEqual(c.lowPlugIns, 1)
+        XCTAssertEqual(c.knownMinutes, 120, accuracy: 1e-6)
+    }
+
+    func testARepeatedChargePageIsNotCountedTwice() async throws {
+        // The pager appends the repeated page before it notices the cursor came back.
+        let source = IdleWindowSource(idles: [stop(8, hoursAgo: 5, hours: 1, from: 60, to: 60)],
+                                      charges: [charge(1, from: 10, to: 100)], repeatsChargeCursor: true, repeatsChargePage: true)
+        let snapshot = try await BatteryCareView.fetch(source: source, vehicleID: MockDataSource.vehicleID, now: now)
+        XCTAssertFalse(snapshot.chargesComplete)
+        XCTAssertEqual(snapshot.care.sessions, 1)
+        XCTAssertEqual(snapshot.care.fullCharges, 1)
+        XCTAssertTrue(snapshot.copy.fullChargeLine.hasPrefix("At least 1 charge to 100%, "), snapshot.copy.fullChargeLine)
+        XCTAssertEqual(snapshot.copy.lowPlugInLine, "At least 1 session started below 20%.")
+    }
+
     func testPartialIdlesQualifyTheUnknownParkedLine() {
         let c = care(idles: [stop(1, hoursAgo: 5, hours: 2, from: nil, to: nil)])
         let partial = BatteryCareView.Copy(care: c, isComplete: false, chargesComplete: true, idlesComplete: false)
@@ -373,6 +407,8 @@ private struct IdleWindowSource: VoltaDataSource {
     var charges: [ChargeSummary] = []
     /// After the first page, keep returning the same cursor: paging stops partial.
     var repeatsChargeCursor = false
+    /// With `repeatsChargeCursor`, the repeated cursor returns the first page again.
+    var repeatsChargePage = false
 
     func idles(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<IdleSummary> {
         if failsBeforeWindow, range.from == nil { throw URLError(.timedOut) }
@@ -381,7 +417,7 @@ private struct IdleWindowSource: VoltaDataSource {
         return Page(items: items, nextCursor: nil)
     }
     func charges(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<ChargeSummary> {
-        Page(items: cursor == nil ? charges : [], nextCursor: repeatsChargeCursor ? "again" : nil)
+        Page(items: cursor == nil || repeatsChargePage ? charges : [], nextCursor: repeatsChargeCursor ? "again" : nil)
     }
     func drives(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<DriveSummary> { try await base.drives(vehicleID: vehicleID, range: range, cursor: cursor) }
     func vehicles() async throws -> [Vehicle] { try await base.vehicles() }

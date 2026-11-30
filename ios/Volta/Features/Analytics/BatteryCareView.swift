@@ -328,7 +328,7 @@ extension BatteryCareView {
                                        : "At least \(times) to 100%, the latest loaded \(date)."
             } else {
                 line = chargesComplete ? "No recorded charge to 100% in the past year."
-                                       : "No loaded session charged to 100%; the history is partial."
+                                       : "No loaded session with an end level reached 100%; the history is partial."
             }
             return [line, BatteryCare.coverage(care.endsRecorded, of: care.sessions, level: "an end level")].compactMap { $0 }.joined(separator: " ")
         }
@@ -341,7 +341,8 @@ extension BatteryCareView {
             let low = BatteryCare.lowLevel
             let line: String
             if care.lowPlugIns == 0 {
-                line = chargesComplete ? "No recorded session started below \(low)%." : "No loaded session started below \(low)%; the history is partial."
+                line = chargesComplete ? "No recorded session started below \(low)%."
+                                       : "No loaded session with a start level started below \(low)%; the history is partial."
             } else {
                 let count = "\(care.lowPlugIns) session\(care.lowPlugIns == 1 ? "" : "s")"
                 line = chargesComplete ? "\(count) started below \(low)%." : "At least \(count) started below \(low)%."
