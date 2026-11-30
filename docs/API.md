@@ -660,8 +660,9 @@ session that holds it, so a client can open it with `/v1/drives/{id}` or
   measured energy; `efficiencyDrives` says how many drives qualified. Shorter
   hops can read implausibly low.
 - `days` uses the local calendar day in `tz` on which each drive started, even
-  when it ends after midnight. `mostDistanceKm` sums those drives' distances
-  in whole millimetres, so equal days tie exactly.
+  when it ends after midnight. `mostDistanceKm` rounds each drive's distance
+  to the millimetre and sums those, so days whose totals are equal at that
+  precision tie.
   `longestStreak` is the longest run of consecutive local days with at least one
   drive.
 - `highestPowerKw` is the session's highest recorded charger power, as
