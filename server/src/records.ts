@@ -59,18 +59,18 @@ export function computeRecords(vehicleId: number, timeZone: string, driveRows: R
     && positive(r.efficiencyWhPerKm) !== null);
 
   // A drive belongs to the local day it started on, even if it ends after midnight.
-  const byDay = new Map<string, { km: number; count: number }>();
+  // Distances are summed as whole millimetres, so equal days compare exactly
+  // (float sums like 10.1 + 20.2 would otherwise lose a tie to 30.3).
+  const byDay = new Map<string, { mm: number; count: number }>();
   for (const row of drives) {
     const day = localDay(new Date(row.start), timeZone);
-    const entry = byDay.get(day) ?? { km: 0, count: 0 };
-    entry.km += positive(row.distanceKm) ?? 0; entry.count++;
+    const entry = byDay.get(day) ?? { mm: 0, count: 0 };
+    entry.mm += Math.round((positive(row.distanceKm) ?? 0) * 1e6); entry.count++;
     byDay.set(day, entry);
   }
-  // Day totals are rounded to the metre, so float sums like 10.1 + 20.2 tie with 30.3.
-  let mostDistanceKm: DayRecord | null = null;
+  let mostDistanceKm: DayRecord | null = null, mostMm = 0;
   for (const [day, entry] of [...byDay].sort(([a], [b]) => a.localeCompare(b))) {
-    const km = Math.round(entry.km * 1000) / 1000;
-    if (km > 0 && (!mostDistanceKm || km > mostDistanceKm.value)) mostDistanceKm = { day, value: km, driveCount: entry.count };
+    if (entry.mm > mostMm) { mostMm = entry.mm; mostDistanceKm = { day, value: entry.mm / 1e6, driveCount: entry.count }; }
   }
   // Consecutive local calendar days with at least one drive; the earliest run wins a tie.
   let longestStreak: StreakRecord | null = null, run: StreakRecord | null = null;

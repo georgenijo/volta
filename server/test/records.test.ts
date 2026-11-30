@@ -69,6 +69,10 @@ test('days follow the requested zone: distance by start day and the longest dail
   const tie = computeRecords(1, 'UTC', [drive(1, '2026-01-01T08:00:00Z', { distanceKm: 10.1 }), drive(2, '2026-01-01T09:00:00Z', { distanceKm: 20.2 }),
     drive(3, '2026-01-02T08:00:00Z', { distanceKm: 30.3 })], []);
   expect(tie.days.mostDistanceKm).toEqual({ day: '2026-01-01', value: 30.3, driveCount: 2 });
+  // Exact at half-metre boundaries too: 2.5 + 2.5025 km ties a later 5.0025 km day.
+  const half = computeRecords(1, 'UTC', [drive(1, '2026-01-01T08:00:00Z', { distanceKm: 2.5 }), drive(2, '2026-01-01T09:00:00Z', { distanceKm: 2.5025 }),
+    drive(3, '2026-01-02T08:00:00Z', { distanceKm: 5.0025 })], []);
+  expect(half.days.mostDistanceKm).toEqual({ day: '2026-01-01', value: 5.0025, driveCount: 2 });
   // Streaks cross month and year ends.
   const year = computeRecords(1, 'UTC', [drive(1, '2025-12-31T12:00:00Z'), drive(2, '2026-01-01T12:00:00Z')], []);
   expect(year.days.longestStreak?.days).toBe(2);

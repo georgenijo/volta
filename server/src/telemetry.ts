@@ -423,15 +423,21 @@ export class Telemetry {
   /** Fleet energy for TeslaMate drives without usable rated-range energy. A
    * failed lookup logs a stable code and leaves those drives unmeasured. */
   private async fleetDriveEnergy(rows: Row[]) {
-    let energy = new Map<number, { energy: number | null; source: string | null }>();
+    const energy = new Map<number, { energy: number | null; source: string | null }>();
     const missingEnergyIds = rows.filter(r => r.energyUsedKwh == null || !Number.isFinite(r.energyUsedKwh)
       || r.energyUsedKwh < 0 || (r.distanceKm > 0 && r.energyUsedKwh === 0)).map(r => r.id);
-    if (this.fleetEnabled && missingEnergyIds.length) {
-      try { energy = await new FleetSeries(this.sql).driveEnergy(missingEnergyIds); }
+    if (!this.fleetEnabled) return energy;
+    // driveEnergy builds one UNION ALL branch per drive; a whole history (records)
+    // exceeds PostgreSQL's stack depth, so look up at most one list page's worth
+    // at a time. A failed batch leaves only its own drives unmeasured.
+    for (let i = 0; i < missingEnergyIds.length; i += Telemetry.energyBatch) {
+      try { for (const [id, value] of await new FleetSeries(this.sql).driveEnergy(missingEnergyIds.slice(i, i + Telemetry.energyBatch))) energy.set(id, value); }
       catch { this.log({event:'drive_energy_failed',code:'telemetry_query_failed'}); }
     }
     return energy;
   }
+  /** Larger than any list page (limit ≤ 100, plus one), so lists stay one lookup. */
+  static energyBatch = 200;
   /** The list's energy recovery and normalization only, without scores or previews. */
   private async recoverDriveEnergy(rows: Row[]) {
     if (!rows.length) return;

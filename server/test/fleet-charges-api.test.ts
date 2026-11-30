@@ -130,10 +130,10 @@ test('records leave out a standalone telemetry charge that is still running',asy
   const records=await get('/v1/vehicles/1/records');expect(records.chargeCount).toBe(0);
   expect(records.charges).toEqual({mostEnergyKwh:null,highestPowerKw:null});
 });
-test('records merge a long overlapping history in linear time',async()=>{
+test('records merge a long overlapping history without re-scanning it',async()=>{
   // 600 TeslaMate processes, each overlapped by a telemetry session. Before each
-  // candidate was prefetched once, the unbounded merge took about 1 s at 300 and
-  // grew cubically (about 8 s at 600).
+  // candidate was prefetched once, the unbounded merge re-scanned the rest of the
+  // list every step: about 1 s at 300, growing much faster than the history.
   await owner`INSERT INTO charging_processes(id,car_id,position_id,start_date,end_date,duration_min,charge_energy_added)
     SELECT 100+i,1,6,timestamp '2025-01-01'+i*interval '1 day',timestamp '2025-01-01'+i*interval '1 day'+interval '1 hour',60,20 FROM generate_series(0,599) i`;
   await owner`INSERT INTO volta_telemetry.sessions(vehicle_id,kind,start_ts,end_ts,start_reason,end_reason,membership,payloads)
