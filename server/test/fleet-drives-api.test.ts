@@ -65,6 +65,15 @@ test('API replaces inaccurate overlapping TeslaMate drive and paginates across s
   expect(records.drives.longestKm).toMatchObject({id:1,value:5});
   expect(records.days.mostDistanceKm.value).toBeCloseTo(summary.distanceKm);
 });
+test('records leave out a telemetry trip that is still running',async()=>{
+  await tm(1,-1000,-400);await trip(0,1200);
+  const finished=await get('/v1/vehicles/1/records');const fleet=finished.drives.longestKm;
+  expect(fleet.id).toBeLessThan(0);expect(finished.driveCount).toBe(2);
+  await owner`UPDATE volta_telemetry.sessions SET end_reason='open'`;
+  expect((await get('/v1/vehicles/1/drives')).items.some((r:any)=>r.id===fleet.id)).toBe(true);
+  const running=await get('/v1/vehicles/1/records');expect(running.drives.longestKm.id).toBe(1);expect(running.driveCount).toBe(1);
+  expect(running.days.longestStreak.days).toBe(1);
+});
 test('binding mismatch and feature disabled retain TeslaMate; isolated manoeuvre drops without truncating pagination',async()=>{
   await tm(1,-1000,-400);await tm(2,300,1000);
   await trip(0,600);await trip(1200,1210,3);

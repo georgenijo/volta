@@ -401,6 +401,12 @@ test('drive energy falls back to exact-bound endpoints, with lifetime precedence
   await datum('EnergyRemaining',50,start,'first'); await datum('EnergyRemaining',45,finish,'last');
   let d=await get('/v1/drives/1'); expect(d.energyUsedKwh).toBe(5);expect(d.energySource).toBe('fleet_energy_remaining');
   const list=(await get('/v1/vehicles/1/drives')).items.find((r:any)=>r.id===1);expect(list.energyUsedKwh).toBe(5);
+  // Records apply the same fallback: their efficiency record matches the list's best.
+  const listed=(await get('/v1/vehicles/1/drives')).items.filter((r:any)=>r.distanceKm>=10 && r.energyUsedKwh>0);
+  const records=await get('/v1/vehicles/1/records');expect(records.drives.efficiencyDrives).toBe(listed.length);
+  expect(records.drives.efficiencyDrives).toBeGreaterThan(0);
+  expect(records.drives.mostEfficientWhPerKm.value).toBeCloseTo(Math.min(...listed.map((r:any)=>r.efficiencyWhPerKm)));
+  expect(listed.some((r:any)=>r.id===records.drives.mostEfficientWhPerKm.id && r.energySource==='fleet_energy_remaining')).toBe(true);
   await datum('LifetimeEnergyUsed',100,start,'first');await datum('LifetimeEnergyUsed',104,finish,'last');
   d=await get('/v1/drives/1');expect(d.energyUsedKwh).toBe(4);expect(d.energySource).toBe('fleet_lifetime_energy');
   await datum('LifetimeEnergyUsed',90,at(60),'reset');

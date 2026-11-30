@@ -645,8 +645,12 @@ session that holds it, so a client can open it with `/v1/drives/{id}` or
 }
 ```
 
-- Only finished drives (`end` set) and sessions count; an open one is still
-  growing. `driveCount` and `chargeCount` count those finished rows.
+- Only finished drives and sessions count; an open one is still growing. A
+  TeslaMate row is open while `end` is null, a Fleet Telemetry session while
+  ingestion still reports it running (its `end` is then only its latest
+  observation). `driveCount` and `chargeCount` count the finished rows.
+- Drive energy and efficiency follow the drive list, including its Fleet
+  Telemetry energy fallback for TeslaMate drives without rated-range energy.
 - A value that is missing, not a number, zero or negative is skipped, never read
   as zero. A record with no qualifying row is `null`, and so is every record for
   a car with no history.

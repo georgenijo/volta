@@ -822,19 +822,36 @@ export class Telemetry {
   }
   /** Personal records over every recorded drive and charge (see records.ts).
    * Rows come from the same sources as the lists, without route previews or
-   * prices: the merged Fleet Telemetry view when it has windows, else TeslaMate. */
+   * prices: the merged Fleet Telemetry view when it has windows, else TeslaMate
+   * with the list's Fleet energy fallback. A Fleet session still running
+   * (`endReason: 'open'`) carries its latest observation as `end`, so it is
+   * dropped here, as an open TeslaMate row is. */
   async records(id: number, timeZone = 'UTC') {
     const all: ListInput = {from:null,to:null,before:null,beforeId:null,limit:Number.MAX_SAFE_INTEGER,minMinutes:10};
+    const settled = (rows: Row[], windows: { id: number; endReason?: string }[]) => {
+      const open = new Set(windows.filter(w => w.endReason === 'open').map(w => w.id));
+      return rows.filter(r => !open.has(r.id));
+    };
     const drives = async () => {
       const catalog=await this.driveCatalog(id);
-      if (catalog?.windows.length) return this.mergedDrives(id,all,catalog,false);
+      if (catalog?.windows.length) return settled(await this.mergedDrives(id,all,catalog,false),catalog.windows);
       // Selecting only the measured columns lets PostgreSQL drop the address joins, as in mileage.
-      return this.sql`WITH drives AS (${this.driveSelect()} WHERE d.car_id = ${id} AND d.end_date IS NOT NULL AND ${this.measurableDrive()})
+      const rows = await this.sql`WITH drives AS (${this.driveSelect()} WHERE d.car_id = ${id} AND d.end_date IS NOT NULL AND ${this.measurableDrive()})
         SELECT id, start, "end", "distanceKm", "durationMin", "energyUsedKwh", "efficiencyWhPerKm" FROM drives`;
+      // Same recovery and normalization as enrichDrives, so efficiency matches the list.
+      let energy = new Map<number, { energy: number | null; source: string | null }>();
+      const missing = rows.filter(r => r.energyUsedKwh == null || !Number.isFinite(r.energyUsedKwh)
+        || r.energyUsedKwh < 0 || (r.distanceKm > 0 && r.energyUsedKwh === 0)).map(r => r.id);
+      if (this.fleetEnabled && missing.length) {
+        try { energy = await new FleetSeries(this.sql).driveEnergy(missing); }
+        catch { this.log({event:'drive_energy_failed',code:'telemetry_query_failed'}); }
+      }
+      for (const row of rows) applyDriveEnergy(row, energy.get(row.id));
+      return rows;
     };
     const charges = async () => {
       const catalog=await this.chargeCatalog(id);
-      if (catalog?.windows.length) return this.mergedCharges(id,all,catalog);
+      if (catalog?.windows.length) return settled(await this.mergedCharges(id,all,catalog),catalog.windows);
       // Same energy and maximum power as chargeSelect, without its per-session averages and places.
       return this.sql`SELECT cp.id, cp.start_date AS start, cp.end_date AS end, cp.charge_energy_added AS "energyAddedKwh",
         (SELECT max(charger_power) FROM public.charges WHERE charging_process_id = cp.id) AS "maxPowerKw"
