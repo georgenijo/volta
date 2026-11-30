@@ -16,6 +16,12 @@ struct BatteryCareView: View {
     @State private var state: Loadable<Snapshot> = .loading
 
     private var care: BatteryCare? { state.value?.care }
+    /// Every page of history loaded; zero counts are only claimed when it did.
+    private var isComplete: Bool { state.value?.isComplete ?? true }
+    private var noSessionsLine: String {
+        isComplete ? "No completed charging sessions in the past year."
+                   : "No completed charging sessions loaded; the history is partial."
+    }
     private var hasContent: Bool { care.map { !$0.isEmpty } ?? false }
 
     var body: some View {
@@ -135,7 +141,7 @@ struct BatteryCareView: View {
     }
 
     private func fullChargeLine(_ care: BatteryCare) -> String {
-        guard care.sessions > 0 else { return "No completed charging sessions in the past year." }
+        guard care.sessions > 0 else { return noSessionsLine }
         guard care.endsRecorded > 0 else { return "No session recorded an end level, so charges to 100% are unknown." }
         let line: String
         if care.fullCharges > 0, let last = care.lastFullCharge {
@@ -148,7 +154,7 @@ struct BatteryCareView: View {
     }
 
     private func lowPlugInLine(_ care: BatteryCare) -> String {
-        guard care.sessions > 0 else { return "No completed charging sessions in the past year." }
+        guard care.sessions > 0 else { return noSessionsLine }
         guard care.startsRecorded > 0 else { return "No session recorded a start level." }
         let line = care.lowPlugIns == 0 ? "No recorded session started below \(BatteryCare.lowLevel)%."
             : "\(care.lowPlugIns) session\(care.lowPlugIns == 1 ? "" : "s") started below \(BatteryCare.lowLevel)%."
@@ -195,11 +201,11 @@ struct BatteryCareView: View {
             ScreenKit.Metric(label: "Completed", value: "\(care.sessions)", caption: "in the past year")
             ScreenKit.Metric(label: "Added", value: care.averageAdded.map { "+" + VoltaFormat.number($0, digits: 0) } ?? "—",
                              unit: care.averageAdded == nil ? nil : "pts",
-                             caption: care.addedSessions > 0 ? "average over \(care.addedSessions) of \(care.sessions) with both levels" : "start and end levels not recorded")
+                             caption: care.addedSessions > 0 ? "average over \(care.addedSessions) of \(care.sessions) with both levels" : care.sessions == 0 ? "no sessions" : "no session with both levels gained charge")
             ScreenKit.Metric(label: "DC fast", value: "\(care.fastSessions)",
                              caption: care.sessions > 0 ? "\(VoltaFormat.number(Double(care.fastSessions) / Double(care.sessions) * 100, digits: 0))% of sessions" : nil)
-            ScreenKit.Metric(label: "To 100%", value: care.endsRecorded > 0 || care.sessions == 0 ? "\(care.fullCharges)" : "—",
-                             caption: care.sessions == 0 ? "no sessions" : care.endsRecorded > 0 ? "of \(care.endsRecorded) with an end level" : "end levels not recorded")
+            ScreenKit.Metric(label: "To 100%", value: care.endsRecorded > 0 || (care.sessions == 0 && isComplete) ? "\(care.fullCharges)" : "—",
+                             caption: care.sessions == 0 ? (isComplete ? "no sessions" : "history partial") : care.endsRecorded > 0 ? "of \(care.endsRecorded) with an end level" : "end levels not recorded")
         }
         .voltaFocusIn(1)
     }
