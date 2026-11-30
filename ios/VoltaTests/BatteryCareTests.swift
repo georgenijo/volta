@@ -319,6 +319,40 @@ final class BatteryCareTests: XCTestCase {
         XCTAssertEqual(none.fastCaption, "no sessions")
     }
 
+    func testPartialHistoryQualifiesEveryShareAndCount() {
+        let c = care(idles: [stop(1, hoursAgo: 10, hours: 2, from: 10, to: 10), stop(2, hoursAgo: 5, hours: 2, from: 60, to: 60),
+                             stop(3, hoursAgo: 3, hours: 1, from: nil, to: nil)],
+                     charges: [charge(1, from: 40, to: 80), charge(2, daysAgo: 2, from: nil, to: nil)])
+        let partial = BatteryCareView.Copy(care: c, isComplete: false, chargesComplete: false, idlesComplete: false)
+        XCTAssertEqual(partial.parkedSummary, "of 4 h of loaded parked time with a recorded level, over stops longer than 10 minutes.")
+        XCTAssertEqual(partial.lowShareLine, "50% of loaded parked time below 20%.")
+        XCTAssertEqual(partial.unknownLine, "1 h of loaded parked time without a recorded level is left out.")
+        XCTAssertEqual(partial.bandAccessibilityValue(c.bands[0]), "50% of loaded parked time, 2 h")
+        XCTAssertEqual(partial.limitTrailing, "1 AC session loaded")
+        XCTAssertEqual(partial.limitSummary, "The middle end level of your loaded AC sessions. DC fast sessions end where you unplug, so they're left out.")
+        XCTAssertEqual(partial.plugInTrailing, "1 session loaded")
+        XCTAssertEqual(partial.plugInSummary, "The middle level at which a loaded session started.")
+        XCTAssertEqual(partial.addedCaption, "average over 1 of 2 loaded with both levels")
+
+        let complete = BatteryCareView.Copy(care: c, isComplete: true, chargesComplete: true, idlesComplete: true)
+        XCTAssertEqual(complete.parkedSummary, "of 4 h parked with a recorded level, over stops longer than 10 minutes.")
+        XCTAssertEqual(complete.lowShareLine, "50% of parked time below 20%.")
+        XCTAssertEqual(complete.unknownLine, "1 h parked without a recorded level is left out.")
+        XCTAssertEqual(complete.bandAccessibilityValue(c.bands[0]), "50% of recorded parked time, 2 h")
+        XCTAssertEqual(complete.limitTrailing, "1 AC session")
+        XCTAssertEqual(complete.plugInTrailing, "1 session")
+        XCTAssertEqual(complete.addedCaption, "average over 1 of 2 with both levels")
+    }
+
+    func testPartialChargingWithoutEndLevelsDoesNotSayTheyWereNeverRecorded() {
+        let c = care(charges: [charge(1, from: 40, to: nil)])
+        let partial = BatteryCareView.Copy(care: c, isComplete: false, chargesComplete: false, idlesComplete: true)
+        XCTAssertEqual(partial.fullChargesValue, "—")
+        XCTAssertEqual(partial.fullChargesCaption, "no loaded end levels")
+        let complete = BatteryCareView.Copy(care: c, isComplete: true, chargesComplete: true, idlesComplete: true)
+        XCTAssertEqual(complete.fullChargesCaption, "end levels not recorded")
+    }
+
     func testPartialIdlesQualifyTheUnknownParkedLine() {
         let c = care(idles: [stop(1, hoursAgo: 5, hours: 2, from: nil, to: nil)])
         let partial = BatteryCareView.Copy(care: c, isComplete: false, chargesComplete: true, idlesComplete: false)

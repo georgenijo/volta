@@ -65,7 +65,7 @@ struct BatteryCareView: View {
                 SectionLabel("Parked at \(BatteryCare.highLevel)% or more", trailing: "12 months")
                 if let high = care.highShare {
                     ScreenKit.Numeral(value: VoltaFormat.number(high * 100, digits: 0), unit: "%", size: 48)
-                    Text("of \(BatteryCare.parkedTime(care.knownMinutes)) parked with a recorded level, over stops longer than \(BatteryCare.shortestStopMinutes) minutes.")
+                    Text(copy.parkedSummary)
                         .font(.subheadline).foregroundStyle(ScreenKit.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Chart(care.bands) { band in
@@ -74,11 +74,11 @@ struct BatteryCareView: View {
                             .foregroundStyle(isEdge(band) ? ScreenKit.amber : ScreenKit.blue)
                             .clipShape(.rect(cornerRadius: 3))
                             .annotation(position: .trailing, spacing: 4) {
-                                Text(shareText(care, band))
+                                Text(copy.shareText(band))
                                     .font(.caption2.weight(.semibold)).foregroundStyle(ScreenKit.secondary)
                             }
                             .accessibilityLabel(band.label)
-                            .accessibilityValue("\(shareText(care, band)) of recorded parked time, \(BatteryCare.parkedTime(band.minutes))")
+                            .accessibilityValue(copy.bandAccessibilityValue(band))
                     }
                     // Highest band on top, like the gauge it describes.
                     .chartYScale(domain: care.bands.reversed().map(\.label))
@@ -89,26 +89,22 @@ struct BatteryCareView: View {
                         }
                     }
                     .frame(height: 170)
-                    if let low = care.lowShare, low > 0 {
-                        Text("\(VoltaFormat.number(low * 100, digits: 0))% of parked time below \(BatteryCare.lowLevel)%.")
+                    if let lowShareLine = copy.lowShareLine {
+                        Text(lowShareLine)
                             .font(.footnote).foregroundStyle(ScreenKit.secondary)
                     }
                 } else {
                     Text(copy.noParkedLevelLine)
                         .font(.subheadline).foregroundStyle(ScreenKit.secondary)
                 }
-                if care.unknownMinutes > 0 {
-                    Text("\(BatteryCare.parkedTime(care.unknownMinutes)) parked without a recorded level is left out.")
+                if let unknownLine = copy.unknownLine {
+                    Text(unknownLine)
                         .font(.caption2).foregroundStyle(ScreenKit.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .voltaFocusIn(0)
-    }
-
-    private func shareText(_ care: BatteryCare, _ band: BatteryCare.Band) -> String {
-        care.share(of: band).map { VoltaFormat.number($0 * 100, digits: 0) + "%" } ?? "—"
     }
 
     private func isEdge(_ band: BatteryCare.Band) -> Bool {
@@ -121,10 +117,10 @@ struct BatteryCareView: View {
     private func chargeTo(_ care: BatteryCare, _ copy: Copy) -> some View {
         Card(padding: 20) {
             VStack(alignment: .leading, spacing: 14) {
-                SectionLabel("Usual charge limit", trailing: care.acSessions > 0 ? "\(care.acSessions) AC sessions" : nil)
+                SectionLabel("Usual charge limit", trailing: copy.limitTrailing)
                 if let limit = care.usualLimit {
                     ScreenKit.Numeral(value: VoltaFormat.number(limit, digits: limit.rounded() == limit ? 0 : 1), unit: "%", size: 48)
-                    Text("The middle end level of your AC sessions. DC fast sessions end where you unplug, so they're left out.")
+                    Text(copy.limitSummary)
                         .font(.subheadline).foregroundStyle(ScreenKit.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -144,10 +140,10 @@ struct BatteryCareView: View {
     private func plugIn(_ care: BatteryCare, _ copy: Copy) -> some View {
         Card(padding: 20) {
             VStack(alignment: .leading, spacing: 14) {
-                SectionLabel("Plugged in at", trailing: care.startsRecorded > 0 ? "\(care.startsRecorded) sessions" : nil)
+                SectionLabel("Plugged in at", trailing: copy.plugInTrailing)
                 if let usual = care.usualPlugIn {
                     ScreenKit.Numeral(value: VoltaFormat.number(usual, digits: usual.rounded() == usual ? 0 : 1), unit: "%", size: 40)
-                    Text("The middle level at which a session started.")
+                    Text(copy.plugInSummary)
                         .font(.subheadline).foregroundStyle(ScreenKit.secondary)
                 }
                 // Ink: a start level is neither energy going in nor a warning.
@@ -240,6 +236,57 @@ extension BatteryCareView {
         var chargesComplete: Bool
         var idlesComplete: Bool
 
+        // MARK: Parked
+
+        /// "of 12.5 days parked with a recorded level, …", said of the loaded stops when idles are partial.
+        var parkedSummary: String {
+            let time = BatteryCare.parkedTime(care.knownMinutes)
+            let what = idlesComplete ? "\(time) parked" : "\(time) of loaded parked time"
+            return "of \(what) with a recorded level, over stops longer than \(BatteryCare.shortestStopMinutes) minutes."
+        }
+
+        /// A band's share of known parked time, or a dash with none.
+        func shareText(_ band: BatteryCare.Band) -> String {
+            care.share(of: band).map { VoltaFormat.number($0 * 100, digits: 0) + "%" } ?? "—"
+        }
+
+        func bandAccessibilityValue(_ band: BatteryCare.Band) -> String {
+            "\(shareText(band)) of \(idlesComplete ? "recorded" : "loaded") parked time, \(BatteryCare.parkedTime(band.minutes))"
+        }
+
+        /// Shown only when some known parked time sat below the low level.
+        var lowShareLine: String? {
+            guard let low = care.lowShare, low > 0 else { return nil }
+            return "\(VoltaFormat.number(low * 100, digits: 0))% of \(idlesComplete ? "" : "loaded ")parked time below \(BatteryCare.lowLevel)%."
+        }
+
+        var unknownLine: String? {
+            guard care.unknownMinutes > 0 else { return nil }
+            let time = BatteryCare.parkedTime(care.unknownMinutes)
+            return idlesComplete ? "\(time) parked without a recorded level is left out."
+                                 : "\(time) of loaded parked time without a recorded level is left out."
+        }
+
+        // MARK: Charging
+
+        var limitTrailing: String? {
+            care.acSessions > 0 ? "\(care.acSessions) AC session\(care.acSessions == 1 ? "" : "s")\(chargesComplete ? "" : " loaded")" : nil
+        }
+
+        var limitSummary: String {
+            "The middle end level of your \(chargesComplete ? "" : "loaded ")AC sessions. DC fast sessions end where you unplug, so they're left out."
+        }
+
+        var plugInTrailing: String? {
+            care.startsRecorded > 0 ? "\(care.startsRecorded) session\(care.startsRecorded == 1 ? "" : "s")\(chargesComplete ? "" : " loaded")" : nil
+        }
+
+        var plugInSummary: String {
+            chargesComplete ? "The middle level at which a session started." : "The middle level at which a loaded session started."
+        }
+
+        // MARK: Empty and zero states
+
         var emptyTitle: String { isComplete ? "No battery history yet" : "No battery history loaded" }
         var emptyMessage: String {
             isComplete ? "Parked stops and completed charging sessions from the past year show how the battery is kept."
@@ -305,7 +352,9 @@ extension BatteryCareView {
         var completedCaption: String { chargesComplete ? "in the past year" : "loaded; history partial" }
 
         var addedCaption: String {
-            if care.addedSessions > 0 { return "average over \(care.addedSessions) of \(care.sessions) with both levels" }
+            if care.addedSessions > 0 {
+                return "average over \(care.addedSessions) of \(care.sessions)\(chargesComplete ? "" : " loaded") with both levels"
+            }
             if care.sessions == 0 { return chargesComplete ? "no sessions" : "history partial" }
             return chargesComplete ? "no session with both levels gained charge" : "no loaded session with both levels gained charge"
         }
@@ -326,7 +375,7 @@ extension BatteryCareView {
 
         var fullChargesCaption: String {
             if care.sessions == 0 { return chargesComplete ? "no sessions" : "history partial" }
-            guard care.endsRecorded > 0 else { return "end levels not recorded" }
+            guard care.endsRecorded > 0 else { return chargesComplete ? "end levels not recorded" : "no loaded end levels" }
             return chargesComplete ? "of \(care.endsRecorded) with an end level" : "of \(care.endsRecorded) loaded with an end level"
         }
     }
