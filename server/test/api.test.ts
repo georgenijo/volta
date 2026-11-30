@@ -428,9 +428,10 @@ describe('metric telemetry contract', () => {
     const get = (path: string) => only.request(path, { headers: { Authorization: `Bearer ${token}` } });
     expect((await (await get('/v1/vehicles')).json() as any).map((c: any) => c.id)).toEqual([3]);
     expect((await get('/v1/vehicles/3/status')).status).toBe(200);
+    expect((await get('/v1/vehicles/3/records')).status).toBe(200);
     expect((await get('/v1/charges/2')).status).toBe(200);
     const hidden = ['/v1/vehicles/1/status','/v1/vehicles/1/summary','/v1/vehicles/1/timeline','/v1/vehicles/1/drives','/v1/vehicles/1/charges',
-      '/v1/vehicles/1/idles','/v1/vehicles/1/battery','/v1/vehicles/1/mileage','/v1/vehicles/1/firmware','/v1/vehicles/1/places','/v1/vehicles/1/service',
+      '/v1/vehicles/1/idles','/v1/vehicles/1/battery','/v1/vehicles/1/mileage','/v1/vehicles/1/records','/v1/vehicles/1/firmware','/v1/vehicles/1/places','/v1/vehicles/1/service',
       '/v1/vehicles/1/charger-locations','/v1/vehicles/1/commands','/v1/vehicles/1/tesla-charging-sessions','/v1/drives/1','/v1/charges/1',
       `/v1/drives/${telemetryDriveId(1, new Date())}`,`/v1/charges/${telemetryDriveId(1, new Date())}`];
     for (const path of hidden) {

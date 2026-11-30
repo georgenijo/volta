@@ -130,6 +130,18 @@ test('records leave out a standalone telemetry charge that is still running',asy
   const records=await get('/v1/vehicles/1/records');expect(records.chargeCount).toBe(0);
   expect(records.charges).toEqual({mostEnergyKwh:null,highestPowerKw:null});
 });
+test('records merge a long overlapping history in linear time',async()=>{
+  // 600 TeslaMate processes, each overlapped by a telemetry session. Before each
+  // candidate was prefetched once, the unbounded merge took about 1 s at 300 and
+  // grew cubically (about 8 s at 600).
+  await owner`INSERT INTO charging_processes(id,car_id,position_id,start_date,end_date,duration_min,charge_energy_added)
+    SELECT 100+i,1,6,timestamp '2025-01-01'+i*interval '1 day',timestamp '2025-01-01'+i*interval '1 day'+interval '1 hour',60,20 FROM generate_series(0,599) i`;
+  await owner`INSERT INTO volta_telemetry.sessions(vehicle_id,kind,start_ts,end_ts,start_reason,end_reason,membership,payloads)
+    SELECT 1,'charge',timestamptz '2025-01-01 00:30Z'+i*interval '1 day',timestamptz '2025-01-01 02:00Z'+i*interval '1 day','charge_state','charge_state','complete',10 FROM generate_series(0,599) i`;
+  const started=performance.now(),records=await get('/v1/vehicles/1/records');
+  expect(performance.now()-started).toBeLessThan(3000);
+  expect(records.chargeCount).toBe((await telemetry.charges(1,{from:null,to:null,before:null,beforeId:null,limit:Number.MAX_SAFE_INTEGER,minMinutes:10})).length);
+});
 test('a failed sibling hydration keeps the shared TeslaMate process',async()=>{
   await owner`DELETE FROM volta_telemetry.sessions WHERE kind='charge'`;
   await owner`INSERT INTO volta_telemetry.sessions(vehicle_id,kind,start_ts,end_ts,start_reason,end_reason,membership,payloads) VALUES

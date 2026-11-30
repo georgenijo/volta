@@ -260,7 +260,10 @@ export class Telemetry {
     try { return await new FleetDrives(this.sql).catalog(id); }
     catch { this.log({event:'fleet_drives_failed',code:'telemetry_query_failed'}); return null; }
   }
-  private async mergedDrives(id: number, q: ListInput, catalog: Catalog, enrich = true, previews = true) {
+  /** `energyOnly` (records): resolve exactly as summary does (lean derivation),
+   * then recover TeslaMate energy only, skipping scores; a failed recovery
+   * leaves energy unknown instead of failing the request, as the list does. */
+  private async mergedDrives(id: number, q: ListInput, catalog: Catalog, enrich = true, previews = true, energyOnly = false) {
     // Fetch only TeslaMate identities before merging, so pagination applies
     // to the complete set rather than two independently truncated pages.
     const [legacy,[rated]] = await Promise.all([this.sql`SELECT id,start_date AS start,end_date AS end,
@@ -323,7 +326,8 @@ export class Telemetry {
     const ids=rows.filter(r=>r.id>0).map(r=>r.id);
     const tm=ids.length ? await this.sql`${this.driveSelect(this.sql`(SELECT * FROM public.drives WHERE id=ANY(${ids}::integer[]))`)}` : [];
     const byId=new Map(tm.map(r=>[r.id,r]));
-    if (enrich) await this.enrichDrives(tm,previews);
+    if (energyOnly) await this.recoverDriveEnergy(tm);
+    else if (enrich) await this.enrichDrives(tm,previews);
     else {
       const missing=tm.filter(r=>!(r.energyUsedKwh>0)).map(r=>r.id);
       const fallback=missing.length ? await new FleetSeries(this.sql).driveEnergy(missing) : new Map();
@@ -416,6 +420,24 @@ export class Telemetry {
       ORDER BY cp.start_date DESC,cp.id DESC LIMIT ${q.limit+1}`;
   }
   /** One bounded route query per page; no per-drive detail fetch or geocoder. */
+  /** Fleet energy for TeslaMate drives without usable rated-range energy. A
+   * failed lookup logs a stable code and leaves those drives unmeasured. */
+  private async fleetDriveEnergy(rows: Row[]) {
+    let energy = new Map<number, { energy: number | null; source: string | null }>();
+    const missingEnergyIds = rows.filter(r => r.energyUsedKwh == null || !Number.isFinite(r.energyUsedKwh)
+      || r.energyUsedKwh < 0 || (r.distanceKm > 0 && r.energyUsedKwh === 0)).map(r => r.id);
+    if (this.fleetEnabled && missingEnergyIds.length) {
+      try { energy = await new FleetSeries(this.sql).driveEnergy(missingEnergyIds); }
+      catch { this.log({event:'drive_energy_failed',code:'telemetry_query_failed'}); }
+    }
+    return energy;
+  }
+  /** The list's energy recovery and normalization only, without scores or previews. */
+  private async recoverDriveEnergy(rows: Row[]) {
+    if (!rows.length) return;
+    const energy = await this.fleetDriveEnergy(rows);
+    for (const row of rows) applyDriveEnergy(row, energy.get(row.id));
+  }
   private async enrichDrives(rows: Row[], previews = true) {
     if (!rows.length) return;
     const ids = rows.map(r => r.id);
@@ -467,13 +489,7 @@ export class Telemetry {
     ) SELECT drive_id,t,latitude,longitude,EXISTS(SELECT 1 FROM gaps g
       WHERE g.drive_id=o.drive_id AND g.start>=o.previous AND g.finish<=o.t) AS "routeBreakBefore"
       FROM ordered o ORDER BY drive_id,t,id` : [];
-    let energy = new Map<number, { energy: number | null; source: string | null }>();
-    const missingEnergyIds = rows.filter(r => r.energyUsedKwh == null || !Number.isFinite(r.energyUsedKwh)
-      || r.energyUsedKwh < 0 || (r.distanceKm > 0 && r.energyUsedKwh === 0)).map(r => r.id);
-    if (this.fleetEnabled && missingEnergyIds.length) {
-      try { energy = await new FleetSeries(this.sql).driveEnergy(missingEnergyIds); }
-      catch { this.log({event:'drive_energy_failed',code:'telemetry_query_failed'}); }
-    }
+    const energy = await this.fleetDriveEnergy(rows);
     const stats=await this.sql`WITH buckets AS (
       SELECT drive_id,to_timestamp(floor(extract(epoch FROM date)/5)*5) AT TIME ZONE 'UTC' AS date,avg(speed) AS speed
       FROM public.positions WHERE drive_id=ANY(${ids}::integer[]) AND speed IS NOT NULL GROUP BY 1,2
@@ -550,12 +566,18 @@ export class Telemetry {
       && (!q.before || r._cursorStart<q.before || (r._cursorStart===q.before && r.id<q.beforeId!));
     const candidates: Row[]=[...legacy.filter(matches),...catalog.windows.filter(matches)];
     candidates.sort((a,b)=>b._cursorStart.localeCompare(a._cursorStart) || b.id-a.id);
-    const rows: Row[]=[];
+    const rows: Row[]=[],alone=new Map<number,boolean>();
+    const isLone=(r: Row)=>{let v=alone.get(r.id);if (v===undefined) {v=lone(r);alone.set(r.id,v);}return v;};
+    // Each candidate is prefetched once: with an unbounded page (summary,
+    // records) re-scanning the rest of the list on every step was quadratic.
+    let prefetched=0;
     for (let i=0;i<candidates.length && rows.length<=q.limit;i++) {
       // Prefetch the rest of the page concurrently; the loop consumes in order.
-      for (const c of candidates.slice(i,i+q.limit+1-rows.length)) if (!lone(c)) void resolve(c);
+      const ahead=Math.min(candidates.length,i+q.limit+1-rows.length);
+      for (let j=Math.max(i,prefetched);j<ahead;j++) if (!isLone(candidates[j]!)) void resolve(candidates[j]!);
+      prefetched=Math.max(prefetched,ahead);
       const c=candidates[i]!;
-      if (lone(c)) { if (c._open || !coveredCharge(c,catalog)) rows.push(c); continue; }
+      if (isLone(c)) { if (c._open || !coveredCharge(c,catalog)) rows.push(c); continue; }
       const {shown,replaced}=await resolve(c);
       if (c.id<0) { const row=shown.get(c.id); if (row) rows.push(row); }
       else if (!replaced.has(c.id)) rows.push(c);
@@ -834,19 +856,11 @@ export class Telemetry {
     };
     const drives = async () => {
       const catalog=await this.driveCatalog(id);
-      if (catalog?.windows.length) return settled(await this.mergedDrives(id,all,catalog,false),catalog.windows);
+      if (catalog?.windows.length) return settled(await this.mergedDrives(id,all,catalog,true,false,true),catalog.windows);
       // Selecting only the measured columns lets PostgreSQL drop the address joins, as in mileage.
       const rows = await this.sql`WITH drives AS (${this.driveSelect()} WHERE d.car_id = ${id} AND d.end_date IS NOT NULL AND ${this.measurableDrive()})
         SELECT id, start, "end", "distanceKm", "durationMin", "energyUsedKwh", "efficiencyWhPerKm" FROM drives`;
-      // Same recovery and normalization as enrichDrives, so efficiency matches the list.
-      let energy = new Map<number, { energy: number | null; source: string | null }>();
-      const missing = rows.filter(r => r.energyUsedKwh == null || !Number.isFinite(r.energyUsedKwh)
-        || r.energyUsedKwh < 0 || (r.distanceKm > 0 && r.energyUsedKwh === 0)).map(r => r.id);
-      if (this.fleetEnabled && missing.length) {
-        try { energy = await new FleetSeries(this.sql).driveEnergy(missing); }
-        catch { this.log({event:'drive_energy_failed',code:'telemetry_query_failed'}); }
-      }
-      for (const row of rows) applyDriveEnergy(row, energy.get(row.id));
+      await this.recoverDriveEnergy(rows);
       return rows;
     };
     const charges = async () => {

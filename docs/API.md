@@ -651,6 +651,8 @@ session that holds it, so a client can open it with `/v1/drives/{id}` or
   observation). `driveCount` and `chargeCount` count the finished rows.
 - Drive energy and efficiency follow the drive list, including its Fleet
   Telemetry energy fallback for TeslaMate drives without rated-range energy.
+  If that fallback lookup fails, those drives stay unmeasured and the other
+  records are still returned.
 - A value that is missing, not a number, zero or negative is skipped, never read
   as zero. A record with no qualifying row is `null`, and so is every record for
   a car with no history.
@@ -658,7 +660,8 @@ session that holds it, so a client can open it with `/v1/drives/{id}` or
   measured energy; `efficiencyDrives` says how many drives qualified. Shorter
   hops can read implausibly low.
 - `days` uses the local calendar day in `tz` on which each drive started, even
-  when it ends after midnight. `mostDistanceKm` sums those drives' distances.
+  when it ends after midnight. `mostDistanceKm` sums those drives' distances,
+  rounded to the metre.
   `longestStreak` is the longest run of consecutive local days with at least one
   drive.
 - `highestPowerKw` is the session's highest recorded charger power, as

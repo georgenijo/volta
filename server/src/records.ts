@@ -66,9 +66,11 @@ export function computeRecords(vehicleId: number, timeZone: string, driveRows: R
     entry.km += positive(row.distanceKm) ?? 0; entry.count++;
     byDay.set(day, entry);
   }
+  // Day totals are rounded to the metre, so float sums like 10.1 + 20.2 tie with 30.3.
   let mostDistanceKm: DayRecord | null = null;
   for (const [day, entry] of [...byDay].sort(([a], [b]) => a.localeCompare(b))) {
-    if (entry.km > 0 && (!mostDistanceKm || entry.km > mostDistanceKm.value)) mostDistanceKm = { day, value: entry.km, driveCount: entry.count };
+    const km = Math.round(entry.km * 1000) / 1000;
+    if (km > 0 && (!mostDistanceKm || km > mostDistanceKm.value)) mostDistanceKm = { day, value: km, driveCount: entry.count };
   }
   // Consecutive local calendar days with at least one drive; the earliest run wins a tie.
   let longestStreak: StreakRecord | null = null, run: StreakRecord | null = null;

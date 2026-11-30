@@ -74,6 +74,18 @@ test('records leave out a telemetry trip that is still running',async()=>{
   const running=await get('/v1/vehicles/1/records');expect(running.drives.longestKm.id).toBe(1);expect(running.driveCount).toBe(1);
   expect(running.days.longestStreak.days).toBe(1);
 });
+test('records resolve sources exactly as the list does at sub-millisecond GPS edges',async()=>{
+  // No odometer and GPS points 120.0005 s apart: millisecond JavaScript sees
+  // 120 s edges, microsecond SQL would not. Records must hide the same drive.
+  await tm(1,-30,640);
+  await owner`INSERT INTO volta_telemetry.sessions(vehicle_id,kind,start_ts,end_ts,start_reason,end_reason,membership,payloads) VALUES (1,'drive',${at(0)},${at(601)},'gear','gear','complete',100)`;
+  await owner`INSERT INTO volta_telemetry.samples(vehicle_id,field,source_ts,received_at,value_num,latitude,longitude,invalid,quality,payload_id,source_unit)
+    SELECT 1,'Location',${at(0)}::timestamptz+i*interval '120.0005 seconds',${at(0)}::timestamptz+i*interval '120.0005 seconds',NULL,37.7+i*.01,-122.4,false,'ok','edge-'||i,''
+    FROM generate_series(0,5) i`;
+  const listed=(await get('/v1/vehicles/1/drives')).items,records=await get('/v1/vehicles/1/records');
+  expect(records.driveCount).toBe(listed.length);
+  expect(listed.map((r:any)=>r.id)).toContain(records.drives.longestKm.id);
+});
 test('binding mismatch and feature disabled retain TeslaMate; isolated manoeuvre drops without truncating pagination',async()=>{
   await tm(1,-1000,-400);await tm(2,300,1000);
   await trip(0,600);await trip(1200,1210,3);
