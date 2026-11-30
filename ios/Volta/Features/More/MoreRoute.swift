@@ -3,7 +3,7 @@ import SwiftUI
 /// Every destination reachable from More. Hashable so it can drive a NavigationStack path
 /// on a compact window and the sidebar selection on a regular-width one.
 enum MoreRoute: Hashable, Sendable {
-    case tires, stats, batteryHealth, batteryClimate, mileage, firmware, specs
+    case tires, stats, batteryHealth, batteryClimate, batteryCare, mileage, firmware, specs
     case leaseMileage, chargingInsights
     case switchVehicle, settings, maintenance, chargerMap
     /// Pages Settings pushes. They are routes so they stay in the More
@@ -23,6 +23,7 @@ enum MoreRoute: Hashable, Sendable {
         case .stats: StatsView()
         case .batteryHealth: BatteryHealthView()
         case .batteryClimate: BatteryClimateView()
+        case .batteryCare: BatteryCareView()
         case .mileage: MileageTrackerView()
         case .leaseMileage: LeaseMileageView()
         case .chargingInsights: ChargingInsightsView()

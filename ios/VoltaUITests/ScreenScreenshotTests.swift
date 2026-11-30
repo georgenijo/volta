@@ -326,6 +326,14 @@ final class ScreenScreenshotTests: XCTestCase {
         try scroll("battery-climate", screenshot: "battery-climate-scrolled")
     }
 
+    func testBatteryCare() throws {
+        defer { app.terminate() }
+        try launchDemo()
+        try openMoreRow("battery-care", screen: "battery-care")
+        capture("battery-care-top")
+        try scroll("battery-care", screenshot: "battery-care-scrolled")
+    }
+
     func testMileage() throws {
         defer { app.terminate() }
         try launchDemo()
