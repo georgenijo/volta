@@ -80,9 +80,32 @@ final class BatteryCareTests: XCTestCase {
         XCTAssertEqual(minutes(c, 90), 0, accuracy: 1e-9, "a stop before the window counts for nothing")
     }
 
-    func testLevelsOutsideZeroToHundredAreClamped() {
-        let c = care(idles: [stop(1, hoursAgo: 5, hours: 1, from: 104, to: 104)])
+    func testLevelsOutsideZeroToHundredAreNotRecorded() {
+        let c = care(idles: [stop(1, hoursAgo: 5, hours: 1, from: 104, to: 104), stop(2, hoursAgo: 9, hours: 2, from: -1, to: 60)])
+        XCTAssertEqual(c.unknownMinutes, 60, accuracy: 1e-9, "a stop with no valid level is unknown, not 100%")
+        XCTAssertEqual(minutes(c, 50), 120, accuracy: 1e-9, "the valid end level holds over the stop")
+    }
+
+    func testAStopRunningPastNowKeepsItsOwnLine() {
+        // 100 → 80 over 2 h, halfway through now: the first hour lies at 100 → 90.
+        let c = care(idles: [stop(1, hoursAgo: 1, hours: 2, from: 100, to: 80)])
         XCTAssertEqual(minutes(c, 90), 60, accuracy: 1e-9)
+        XCTAssertEqual(minutes(c, 80), 0, accuracy: 1e-9)
+    }
+
+    func testUnknownParkedTimeAloneIsNotEmpty() {
+        let c = care(idles: [stop(1, hoursAgo: 8, hours: 6, from: nil, to: nil)])
+        XCTAssertTrue(c.hasParkedTime)
+        XCTAssertFalse(c.isEmpty, "six recorded hours without a level still show, as unknown")
+        XCTAssertNil(c.highShare)
+        XCTAssertNil(c.share(of: c.bands[0]))
+    }
+
+    func testTheEarlierStopIsAddedOnce() {
+        let inWindow = [stop(1, hoursAgo: 5, hours: 1, from: 80, to: 80)], earlier = stop(2, hoursAgo: 50, hours: 40, from: 90, to: 90)
+        XCTAssertEqual(BatteryCare.stops(inWindow, earlier: earlier).map(\.id), [1, 2])
+        XCTAssertEqual(BatteryCare.stops(inWindow, earlier: inWindow[0]).map(\.id), [1])
+        XCTAssertEqual(BatteryCare.stops(inWindow, earlier: nil).map(\.id), [1])
     }
 
     // MARK: Charging levels
@@ -94,19 +117,45 @@ final class BatteryCareTests: XCTestCase {
         XCTAssertEqual(c.usualLimit, 85, "median of 80, 80, 90, 100; the DC session's 60 is left out")
         XCTAssertEqual(c.usualPlugIn, 30)
         XCTAssertEqual(c.sessions, 5)
+        XCTAssertEqual(c.startsRecorded, 5)
+        XCTAssertEqual(c.endsRecorded, 5)
         XCTAssertEqual(c.fastSessions, 1)
         XCTAssertEqual(c.lowPlugIns, 2)
         XCTAssertEqual(c.fullCharges, 1)
         XCTAssertEqual(try XCTUnwrap(c.averageAdded), (40 + 60 + 30 + 90 + 50) / 5.0, accuracy: 1e-9)
     }
 
-    func testOpenSessionsAndSessionsWithoutLevelsAreNotCounted() {
-        let c = care(charges: [charge(1, from: 20, to: nil, open: true), charge(2, from: nil, to: nil), charge(3, from: 45, to: nil)])
-        XCTAssertEqual(c.sessions, 1)
+    func testOpenSessionsAreLeftOutAndLevelCoverageIsCountedSeparately() {
+        let c = care(charges: [charge(1, from: 20, to: nil, open: true), charge(2, from: nil, to: nil, fast: true), charge(3, from: 45, to: nil)])
+        XCTAssertEqual(c.sessions, 2, "completed sessions count with or without levels")
+        XCTAssertEqual(c.fastSessions, 1, "the charger type is known without a battery level")
+        XCTAssertEqual(c.startsRecorded, 1)
+        XCTAssertEqual(c.endsRecorded, 0, "no end level: charges to 100% are unknown, not zero")
         XCTAssertNil(c.usualLimit)
         XCTAssertEqual(c.usualPlugIn, 45)
         XCTAssertNil(c.averageAdded, "no session has both levels")
         XCTAssertFalse(c.isEmpty)
+        XCTAssertEqual(BatteryCare.coverage(c.startsRecorded, of: c.sessions, level: "a start level"), "1 of 2 sessions recorded a start level.")
+        XCTAssertNil(BatteryCare.coverage(2, of: 2, level: "a start level"))
+    }
+
+    func testSessionsEndingAfterNowOrBeforeTheirStartAreLeftOut() {
+        var reversed = charge(2, daysAgo: 2, from: 30, to: 100)
+        reversed.end = reversed.start.addingTimeInterval(-60)
+        let c = care(charges: [charge(1, daysAgo: 0.01, from: 30, to: 100), reversed, charge(3, daysAgo: 3, from: 40, to: 80)])
+        XCTAssertEqual(c.sessions, 1)
+        XCTAssertEqual(c.fullCharges, 0)
+    }
+
+    func testOutOfRangeChargeLevelsAreNotRecorded() {
+        let c = care(charges: [charge(1, from: 30, to: 120), charge(2, from: -5, to: 80)])
+        XCTAssertEqual(c.usualLimit, 80, "120% is not a limit")
+        XCTAssertEqual(c.fullCharges, 0)
+        XCTAssertEqual(c.endsRecorded, 1)
+        XCTAssertEqual(c.startsRecorded, 1)
+        XCTAssertEqual(c.lowPlugIns, 0)
+        XCTAssertEqual(c.chargeTo[10].sessions, 0)
+        XCTAssertNil(c.averageAdded, "no session has two valid levels")
     }
 
     func testSessionsBeforeTheWindowAreLeftOut() {
@@ -125,12 +174,12 @@ final class BatteryCareTests: XCTestCase {
     }
 
     func testBinsPutHundredOnItsOwnAndSpanKeepsEmptyGaps() {
-        let bins = BatteryCare.bins([80, 85, 89, 100, 60, -3, 120])
+        let bins = BatteryCare.bins([80, 85, 89, 100, 60, 0, -3, 120])
         XCTAssertEqual(bins.count, 11)
         XCTAssertEqual(bins[8].sessions, 3)
         XCTAssertEqual(bins[6].sessions, 1)
-        XCTAssertEqual(bins[0].sessions, 1, "a negative level clamps to the lowest bin")
-        XCTAssertEqual(bins[10].sessions, 2, "100 and above share the full bin")
+        XCTAssertEqual(bins[0].sessions, 1, "out-of-range levels are dropped")
+        XCTAssertEqual(bins[10].sessions, 1, "100 has its own bin")
         XCTAssertEqual(bins[10].label, "100")
         XCTAssertEqual(bins[8].label, "80s")
         let span = BatteryCare.occupiedSpan(BatteryCare.bins([62, 81]))
@@ -163,4 +212,44 @@ final class BatteryCareTests: XCTestCase {
         let empty = try await BatteryCareView.fetch(source: MockDataSource(empty: true, now: now), vehicleID: MockDataSource.vehicleID, now: now)
         XCTAssertTrue(empty.care.isEmpty)
     }
+
+    func testFetchCountsTheStopRunningIntoTheYear() async throws {
+        let cutoff = Calendar.current.date(byAdding: .year, value: -1, to: now)!
+        // Began a day before the year, ended two days into it; filtered out by start alone.
+        let crossing = IdleSummary(id: 7, start: cutoff.addingTimeInterval(-86_400), end: cutoff.addingTimeInterval(2 * 86_400),
+                                   address: nil, placeName: nil, durationMin: 3 * 1440, startBatteryLevel: 95, endBatteryLevel: 95,
+                                   rangeLostKm: nil, energyLostKwh: nil, sentryMinutes: nil, climateMinutes: nil, asleepMinutes: nil)
+        let older = IdleSummary(id: 6, start: cutoff.addingTimeInterval(-10 * 86_400), end: cutoff.addingTimeInterval(-9 * 86_400),
+                                address: nil, placeName: nil, durationMin: 1440, startBatteryLevel: 50, endBatteryLevel: 50,
+                                rangeLostKm: nil, energyLostKwh: nil, sentryMinutes: nil, climateMinutes: nil, asleepMinutes: nil)
+        let source = IdleWindowSource(idles: [stop(8, hoursAgo: 5, hours: 1, from: 60, to: 60), crossing, older])
+        let snapshot = try await BatteryCareView.fetch(source: source, vehicleID: MockDataSource.vehicleID, now: now)
+        XCTAssertEqual(minutes(snapshot.care, 90), 2 * 1440, accuracy: 1e-6, "the two days inside the year count")
+        XCTAssertEqual(minutes(snapshot.care, 50), 60, accuracy: 1e-6, "the older stop adds nothing")
+    }
+}
+
+/// Idles filtered by start like the server (`from` inclusive, `to` exclusive),
+/// newest first; everything else from the demo source.
+private struct IdleWindowSource: VoltaDataSource {
+    let base = MockDataSource()
+    let idles: [IdleSummary]
+
+    func idles(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<IdleSummary> {
+        let items = idles.filter { s in (range.from.map { s.start >= $0 } ?? true) && (range.to.map { s.start < $0 } ?? true) }
+            .sorted { $0.start > $1.start }
+        return Page(items: items, nextCursor: nil)
+    }
+    func charges(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<ChargeSummary> { Page(items: [], nextCursor: nil) }
+    func drives(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<DriveSummary> { try await base.drives(vehicleID: vehicleID, range: range, cursor: cursor) }
+    func vehicles() async throws -> [Vehicle] { try await base.vehicles() }
+    func status(vehicleID: Int) async throws -> VehicleStatus { try await base.status(vehicleID: vehicleID) }
+    func summary(vehicleID: Int, range: SummaryRange) async throws -> ActivitySummary { try await base.summary(vehicleID: vehicleID, range: range) }
+    func timeline(vehicleID: Int, hours: Int) async throws -> [TimelineSegment] { try await base.timeline(vehicleID: vehicleID, hours: hours) }
+    func drive(id: Int) async throws -> DriveDetail { try await base.drive(id: id) }
+    func charge(id: Int) async throws -> ChargeDetail { try await base.charge(id: id) }
+    func battery(vehicleID: Int) async throws -> BatteryHealth { try await base.battery(vehicleID: vehicleID) }
+    func mileage(vehicleID: Int, bucket: MileageBucketSize) async throws -> [MileageBucket] { try await base.mileage(vehicleID: vehicleID, bucket: bucket) }
+    func firmware(vehicleID: Int) async throws -> [FirmwareUpdate] { try await base.firmware(vehicleID: vehicleID) }
+    func places(vehicleID: Int) async throws -> [Place] { try await base.places(vehicleID: vehicleID) }
 }

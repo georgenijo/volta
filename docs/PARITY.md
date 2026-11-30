@@ -399,15 +399,18 @@ read only. This is branch evidence, not merged/live acceptance.
   not a vehicle-specific Tesla warranty contract. Their missing readings use
   em dashes; they are not empty-only screens.
 - **Battery Care** (More → Vehicle) is derived on the phone from the past
-  year's idle stops and charging sessions; no new endpoint. Parked time per
-  state-of-charge band (below 20, 20–50, 50–80, 80–90, 90–100%) treats each
-  stop's level as a straight line from its start level to its end level and
-  shares the stop's time among the bands that line crosses, clipped to the
-  window. A stop with one recorded level holds it; a stop with none is shown as
-  unknown time, never as a band. The usual charge limit is the median end level
+  year's idle stops (over 10 minutes, plus the newest stop that began before
+  the year and may run into it) and completed charging sessions; no new
+  endpoint. Parked time per state-of-charge band (below 20, 20–50, 50–80,
+  80–90, 90–100%) treats each stop's level as a straight line from its start
+  level to its end level and shares the part of the stop inside the window
+  among the bands that line crosses. A stop with one valid level holds it; a
+  stop with none is shown as unknown time, never as a band. Levels outside
+  0–100 count as not recorded. The usual charge limit is the median end level
   of completed AC sessions (DC fast sessions end where the driver unplugs);
-  the plug-in level is the median start level of completed sessions. It shows
-  recorded habits, not measured battery wear.
+  the plug-in level is the median start level. Counts that need a level say
+  how many sessions recorded it. It shows recorded habits, not measured
+  battery wear.
 - **Battery Health, Stats, Mileage, Firmware, drive/charge/idle history, maps,
   account/vehicle settings and vehicle switching** have real data paths and
   specific empty states when no records/vehicle exist. Their conditional em

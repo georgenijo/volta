@@ -27,8 +27,8 @@ struct BatteryCareView: View {
                                  tint: ScreenKit.amber)
                 }
                 if snapshot.care.isEmpty {
-                    EmptyState(systemImage: "battery.75percent", title: "No battery levels yet",
-                               message: "Parked stops and charging sessions with a recorded battery level from the past year show how the battery is kept.")
+                    EmptyState(systemImage: "battery.75percent", title: "No battery history yet",
+                               message: "Parked stops and completed charging sessions from the past year show how the battery is kept.")
                         .padding(.top, 60)
                 } else {
                     parked(snapshot.care)
@@ -58,19 +58,20 @@ struct BatteryCareView: View {
                 SectionLabel("Parked at \(BatteryCare.highLevel)% or more", trailing: "12 months")
                 if let high = care.highShare {
                     ScreenKit.Numeral(value: VoltaFormat.number(high * 100, digits: 0), unit: "%", size: 48)
-                    Text("of \(BatteryCare.parkedTime(care.knownMinutes)) parked with a recorded level.")
+                    Text("of \(BatteryCare.parkedTime(care.knownMinutes)) parked with a recorded level, over stops longer than \(BatteryCare.shortestStopMinutes) minutes.")
                         .font(.subheadline).foregroundStyle(ScreenKit.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Chart(care.bands) { band in
                         BarMark(x: .value("Hours", band.minutes / 60), y: .value("Level", band.label))
                             // Blue is the battery at rest; amber marks the ends of the range.
                             .foregroundStyle(isEdge(band) ? ScreenKit.amber : ScreenKit.blue)
                             .clipShape(.rect(cornerRadius: 3))
                             .annotation(position: .trailing, spacing: 4) {
-                                Text(VoltaFormat.number(band.minutes / care.knownMinutes * 100, digits: 0) + "%")
+                                Text(shareText(care, band))
                                     .font(.caption2.weight(.semibold)).foregroundStyle(ScreenKit.secondary)
                             }
                             .accessibilityLabel(band.label)
-                            .accessibilityValue(BatteryCare.parkedTime(band.minutes))
+                            .accessibilityValue("\(shareText(care, band)) of recorded parked time, \(BatteryCare.parkedTime(band.minutes))")
                     }
                     // Highest band on top, like the gauge it describes.
                     .chartYScale(domain: care.bands.reversed().map(\.label))
@@ -86,7 +87,8 @@ struct BatteryCareView: View {
                             .font(.footnote).foregroundStyle(ScreenKit.secondary)
                     }
                 } else {
-                    Text("No parked stop recorded a battery level in the past year.")
+                    Text(care.hasParkedTime ? "No parked stop recorded a battery level in the past year, so the time in each band is unknown."
+                                            : "No parked stops recorded in the past year.")
                         .font(.subheadline).foregroundStyle(ScreenKit.secondary)
                 }
                 if care.unknownMinutes > 0 {
@@ -97,6 +99,10 @@ struct BatteryCareView: View {
             }
         }
         .voltaFocusIn(0)
+    }
+
+    private func shareText(_ care: BatteryCare, _ band: BatteryCare.Band) -> String {
+        care.share(of: band).map { VoltaFormat.number($0 * 100, digits: 0) + "%" } ?? "—"
     }
 
     private func isEdge(_ band: BatteryCare.Band) -> Bool {
@@ -122,22 +128,36 @@ struct BatteryCareView: View {
                 levelChart(BatteryCare.occupiedSpan(care.chargeTo), tint: ScreenKit.green, title: "Charged to")
                 Text(fullChargeLine(care))
                     .font(.footnote).foregroundStyle(ScreenKit.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .voltaFocusIn(1)
     }
 
     private func fullChargeLine(_ care: BatteryCare) -> String {
-        guard care.fullCharges > 0, let last = care.lastFullCharge else { return "No charge to 100% in the past year." }
-        let times = care.fullCharges == 1 ? "1 charge" : "\(care.fullCharges) charges"
-        return "\(times) to 100%, the last \(last.formatted(.dateTime.month(.abbreviated).day()))."
+        guard care.endsRecorded > 0 else { return "No session recorded an end level, so charges to 100% are unknown." }
+        let line: String
+        if care.fullCharges > 0, let last = care.lastFullCharge {
+            let times = care.fullCharges == 1 ? "1 charge" : "\(care.fullCharges) charges"
+            line = "\(times) to 100%, the last \(last.formatted(.dateTime.month(.abbreviated).day()))."
+        } else {
+            line = "No recorded charge to 100% in the past year."
+        }
+        return [line, BatteryCare.coverage(care.endsRecorded, of: care.sessions, level: "an end level")].compactMap { $0 }.joined(separator: " ")
+    }
+
+    private func lowPlugInLine(_ care: BatteryCare) -> String {
+        guard care.startsRecorded > 0 else { return "No session recorded a start level." }
+        let line = care.lowPlugIns == 0 ? "No recorded session started below \(BatteryCare.lowLevel)%."
+            : "\(care.lowPlugIns) session\(care.lowPlugIns == 1 ? "" : "s") started below \(BatteryCare.lowLevel)%."
+        return [line, BatteryCare.coverage(care.startsRecorded, of: care.sessions, level: "a start level")].compactMap { $0 }.joined(separator: " ")
     }
 
     @ViewBuilder
     private func plugIn(_ care: BatteryCare) -> some View {
         Card(padding: 20) {
             VStack(alignment: .leading, spacing: 14) {
-                SectionLabel("Plugged in at", trailing: "\(care.sessions) sessions")
+                SectionLabel("Plugged in at", trailing: care.startsRecorded > 0 ? "\(care.startsRecorded) sessions" : nil)
                 if let usual = care.usualPlugIn {
                     ScreenKit.Numeral(value: VoltaFormat.number(usual, digits: usual.rounded() == usual ? 0 : 1), unit: "%", size: 40)
                     Text("The middle level at which a session started.")
@@ -145,9 +165,9 @@ struct BatteryCareView: View {
                 }
                 // Ink: a start level is neither energy going in nor a warning.
                 levelChart(BatteryCare.occupiedSpan(care.plugIn), tint: Color.voltaTextPrimary.opacity(0.85), title: "Plugged in at")
-                Text(care.lowPlugIns == 0 ? "No session started below \(BatteryCare.lowLevel)%."
-                     : "\(care.lowPlugIns) session\(care.lowPlugIns == 1 ? "" : "s") started below \(BatteryCare.lowLevel)%.")
+                Text(lowPlugInLine(care))
                     .font(.footnote).foregroundStyle(care.lowPlugIns == 0 ? ScreenKit.secondary : ScreenKit.amber)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .voltaFocusIn(0)
@@ -170,27 +190,33 @@ struct BatteryCareView: View {
 
     private func sessions(_ care: BatteryCare) -> some View {
         ScreenKit.MetricGroup(title: "Sessions") {
-            ScreenKit.Metric(label: "Counted", value: "\(care.sessions)", caption: "with a recorded level")
+            ScreenKit.Metric(label: "Completed", value: "\(care.sessions)", caption: "in the past year")
             ScreenKit.Metric(label: "Added", value: care.averageAdded.map { "+" + VoltaFormat.number($0, digits: 0) } ?? "—",
                              unit: care.averageAdded == nil ? nil : "pts", caption: "average per session")
             ScreenKit.Metric(label: "DC fast", value: "\(care.fastSessions)",
                              caption: care.sessions > 0 ? "\(VoltaFormat.number(Double(care.fastSessions) / Double(care.sessions) * 100, digits: 0))% of sessions" : nil)
-            ScreenKit.Metric(label: "To 100%", value: "\(care.fullCharges)", caption: "sessions")
+            ScreenKit.Metric(label: "To 100%", value: care.endsRecorded > 0 ? "\(care.fullCharges)" : "—",
+                             caption: care.endsRecorded > 0 ? "of \(care.endsRecorded) with an end level" : "end levels not recorded")
         }
         .voltaFocusIn(1)
     }
 
     // MARK: Loading
 
-    /// Idle stops and charging sessions from the past year.
+    /// Idle stops and charging sessions from the past year, plus the stop
+    /// running into the year's start.
     static func fetch(source: any VoltaDataSource, vehicleID id: Int, now: Date = .now,
                       calendar: Calendar = .current) async throws -> Snapshot {
         let from = calendar.date(byAdding: .year, value: -1, to: now)
         let range = DateRange(from: from, to: nil)
         async let idles = fetchAllPages { try await source.idles(vehicleID: id, range: range, cursor: $0) }
         async let charges = fetchAllPages { try await source.charges(vehicleID: id, range: range, cursor: $0) }
-        let (i, c) = try await (idles, charges)
-        return Snapshot(care: BatteryCare(idles: i.items, charges: c.items, from: from, now: now),
+        // The endpoint filters stops by start, newest first: the first stop that
+        // began before the window may still run into it.
+        async let before = source.idles(vehicleID: id, range: DateRange(from: nil, to: from), cursor: nil)
+        let (i, c, b) = try await (idles, charges, before)
+        let earlier = from.flatMap { cutoff in b.items.first { $0.start < cutoff } }
+        return Snapshot(care: BatteryCare(idles: BatteryCare.stops(i.items, earlier: earlier), charges: c.items, from: from, now: now),
                         isComplete: i.isComplete && c.isComplete)
     }
 
