@@ -75,6 +75,8 @@ struct BatteryCare: Equatable, Sendable {
     var lowPlugIns: Int
     /// Mean percentage points added, over sessions with both valid levels.
     var averageAdded: Double?
+    /// Sessions behind `averageAdded`.
+    var addedSessions: Int
 
     /// Parked time with a known level.
     var knownMinutes: Double { bands.reduce(0) { $0 + $1.minutes } }
@@ -145,6 +147,7 @@ struct BatteryCare: Equatable, Sendable {
             guard let s = Self.valid(c.startBatteryLevel), let e = Self.valid(c.endBatteryLevel), e >= s else { return nil }
             return Double(e - s)
         }
+        addedSessions = added.count
         averageAdded = added.isEmpty ? nil : added.reduce(0, +) / Double(added.count)
     }
 

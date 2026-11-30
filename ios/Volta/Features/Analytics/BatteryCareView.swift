@@ -135,6 +135,7 @@ struct BatteryCareView: View {
     }
 
     private func fullChargeLine(_ care: BatteryCare) -> String {
+        guard care.sessions > 0 else { return "No completed charging sessions in the past year." }
         guard care.endsRecorded > 0 else { return "No session recorded an end level, so charges to 100% are unknown." }
         let line: String
         if care.fullCharges > 0, let last = care.lastFullCharge {
@@ -147,6 +148,7 @@ struct BatteryCareView: View {
     }
 
     private func lowPlugInLine(_ care: BatteryCare) -> String {
+        guard care.sessions > 0 else { return "No completed charging sessions in the past year." }
         guard care.startsRecorded > 0 else { return "No session recorded a start level." }
         let line = care.lowPlugIns == 0 ? "No recorded session started below \(BatteryCare.lowLevel)%."
             : "\(care.lowPlugIns) session\(care.lowPlugIns == 1 ? "" : "s") started below \(BatteryCare.lowLevel)%."
@@ -192,11 +194,12 @@ struct BatteryCareView: View {
         ScreenKit.MetricGroup(title: "Sessions") {
             ScreenKit.Metric(label: "Completed", value: "\(care.sessions)", caption: "in the past year")
             ScreenKit.Metric(label: "Added", value: care.averageAdded.map { "+" + VoltaFormat.number($0, digits: 0) } ?? "—",
-                             unit: care.averageAdded == nil ? nil : "pts", caption: "average per session")
+                             unit: care.averageAdded == nil ? nil : "pts",
+                             caption: care.addedSessions > 0 ? "average over \(care.addedSessions) of \(care.sessions) with both levels" : "start and end levels not recorded")
             ScreenKit.Metric(label: "DC fast", value: "\(care.fastSessions)",
                              caption: care.sessions > 0 ? "\(VoltaFormat.number(Double(care.fastSessions) / Double(care.sessions) * 100, digits: 0))% of sessions" : nil)
-            ScreenKit.Metric(label: "To 100%", value: care.endsRecorded > 0 ? "\(care.fullCharges)" : "—",
-                             caption: care.endsRecorded > 0 ? "of \(care.endsRecorded) with an end level" : "end levels not recorded")
+            ScreenKit.Metric(label: "To 100%", value: care.endsRecorded > 0 || care.sessions == 0 ? "\(care.fullCharges)" : "—",
+                             caption: care.sessions == 0 ? "no sessions" : care.endsRecorded > 0 ? "of \(care.endsRecorded) with an end level" : "end levels not recorded")
         }
         .voltaFocusIn(1)
     }
@@ -214,10 +217,13 @@ struct BatteryCareView: View {
         // The endpoint filters stops by start, newest first: the first stop that
         // began before the window may still run into it.
         async let before = source.idles(vehicleID: id, range: DateRange(from: nil, to: from), cursor: nil)
-        let (i, c, b) = try await (idles, charges, before)
-        let earlier = from.flatMap { cutoff in b.items.first { $0.start < cutoff } }
+        let (i, c) = try await (idles, charges)
+        // Without it the year still shows, flagged as partial; only cancellation is rethrown.
+        let b: Page<IdleSummary>?
+        do { b = try await before } catch is CancellationError { throw CancellationError() } catch { b = nil }
+        let earlier = from.flatMap { cutoff in b?.items.first { $0.start < cutoff } }
         return Snapshot(care: BatteryCare(idles: BatteryCare.stops(i.items, earlier: earlier), charges: c.items, from: from, now: now),
-                        isComplete: i.isComplete && c.isComplete)
+                        isComplete: i.isComplete && c.isComplete && (from == nil || b != nil))
     }
 
     private func load() async {

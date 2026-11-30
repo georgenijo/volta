@@ -123,6 +123,7 @@ final class BatteryCareTests: XCTestCase {
         XCTAssertEqual(c.lowPlugIns, 2)
         XCTAssertEqual(c.fullCharges, 1)
         XCTAssertEqual(try XCTUnwrap(c.averageAdded), (40 + 60 + 30 + 90 + 50) / 5.0, accuracy: 1e-9)
+        XCTAssertEqual(c.addedSessions, 5)
     }
 
     func testOpenSessionsAreLeftOutAndLevelCoverageIsCountedSeparately() {
@@ -134,6 +135,7 @@ final class BatteryCareTests: XCTestCase {
         XCTAssertNil(c.usualLimit)
         XCTAssertEqual(c.usualPlugIn, 45)
         XCTAssertNil(c.averageAdded, "no session has both levels")
+        XCTAssertEqual(c.addedSessions, 0)
         XCTAssertFalse(c.isEmpty)
         XCTAssertEqual(BatteryCare.coverage(c.startsRecorded, of: c.sessions, level: "a start level"), "1 of 2 sessions recorded a start level.")
         XCTAssertNil(BatteryCare.coverage(2, of: 2, level: "a start level"))
@@ -226,6 +228,14 @@ final class BatteryCareTests: XCTestCase {
         let snapshot = try await BatteryCareView.fetch(source: source, vehicleID: MockDataSource.vehicleID, now: now)
         XCTAssertEqual(minutes(snapshot.care, 90), 2 * 1440, accuracy: 1e-6, "the two days inside the year count")
         XCTAssertEqual(minutes(snapshot.care, 50), 60, accuracy: 1e-6, "the older stop adds nothing")
+        XCTAssertTrue(snapshot.isComplete)
+    }
+
+    func testAFailedEarlierStopReadStillShowsTheYearAsPartial() async throws {
+        let source = IdleWindowSource(idles: [stop(8, hoursAgo: 5, hours: 1, from: 60, to: 60)], failsBeforeWindow: true)
+        let snapshot = try await BatteryCareView.fetch(source: source, vehicleID: MockDataSource.vehicleID, now: now)
+        XCTAssertFalse(snapshot.isComplete)
+        XCTAssertEqual(minutes(snapshot.care, 50), 60, accuracy: 1e-6)
     }
 }
 
@@ -234,8 +244,10 @@ final class BatteryCareTests: XCTestCase {
 private struct IdleWindowSource: VoltaDataSource {
     let base = MockDataSource()
     let idles: [IdleSummary]
+    var failsBeforeWindow = false
 
     func idles(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<IdleSummary> {
+        if failsBeforeWindow, range.from == nil { throw URLError(.timedOut) }
         let items = idles.filter { s in (range.from.map { s.start >= $0 } ?? true) && (range.to.map { s.start < $0 } ?? true) }
             .sorted { $0.start > $1.start }
         return Page(items: items, nextCursor: nil)
