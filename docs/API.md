@@ -137,6 +137,7 @@ the device's own token was revoked.
 | GET | `/v1/vehicles/{id}/idles` | `from,to,limit,cursor,minMinutes=10` | `Page<IdleSummary>` |
 | GET | `/v1/vehicles/{id}/battery` | – | `BatteryHealth` |
 | GET | `/v1/vehicles/{id}/mileage` | `bucket=day\|week\|month` | `[MileageBucket]` |
+| GET | `/v1/vehicles/{id}/records` | `tz=UTC` | `Records` (see [Personal records](#personal-records)) |
 | GET | `/v1/vehicles/{id}/firmware` | – | `[FirmwareUpdate]` |
 | GET | `/v1/vehicles/{id}/places` | – | `[Place]` (TeslaMate geofences) |
 | GET | `/v1/vehicles/{id}/tires` | `from,to,tz=UTC` | `TireHistory` (see [Tyre pressure history](#tyre-pressure-history)) |
@@ -608,6 +609,58 @@ its events atomically. `PATCH /v1/vehicles/{id}/service-events/{event}` takes th
 completion body; `DELETE` removes that completion and recalculates due from the
 remaining history. Every mutation scopes the item/event to its vehicle. iOS
 exposes these via row menus and asks before deleting history.
+
+## Personal records
+
+`GET /v1/vehicles/{id}/records` requires device pairing and validates the
+TeslaMate vehicle ID (another or unscoped car is 404). It is read-only, writes
+nothing and calls no Tesla or third-party service. Query: optional `tz` (IANA
+zone, default `UTC`; a bad zone is 400), used only to assign drives to calendar
+days.
+
+Records are Volta-defined bests over every finished drive and charging session
+in the history the lists show: the merged Fleet Telemetry view when that is
+enabled and has sessions, otherwise TeslaMate. Each record names the drive or
+session that holds it, so a client can open it with `/v1/drives/{id}` or
+`/v1/charges/{id}`.
+
+```json
+{
+  "vehicleId": 1, "timeZone": "America/Los_Angeles",
+  "driveCount": 812, "chargeCount": 340, "firstDriveAt": "2025-02-01T16:04:00.000Z",
+  "drives": {
+    "longestKm":            { "id": 412, "start": "…", "value": 431.2 },
+    "longestMin":           { "id": 412, "start": "…", "value": 288 },
+    "mostEfficientWhPerKm": { "id": 77,  "start": "…", "value": 118.4 },
+    "efficiencyDrives": 640
+  },
+  "days": {
+    "mostDistanceKm": { "day": "2026-07-04", "value": 502.7, "driveCount": 5 },
+    "longestStreak":  { "days": 23, "firstDay": "2026-05-02", "lastDay": "2026-05-24" }
+  },
+  "charges": {
+    "mostEnergyKwh":  { "id": 205, "start": "…", "value": 61.3 },
+    "highestPowerKw": { "id": 233, "start": "…", "value": 250 }
+  }
+}
+```
+
+- Only finished drives (`end` set) and sessions count; an open one is still
+  growing. `driveCount` and `chargeCount` count those finished rows.
+- A value that is missing, not a number, zero or negative is skipped, never read
+  as zero. A record with no qualifying row is `null`, and so is every record for
+  a car with no history.
+- `mostEfficientWhPerKm` is the lowest Wh/km over drives of at least 10 km with
+  measured energy; `efficiencyDrives` says how many drives qualified. Shorter
+  hops can read implausibly low.
+- `days` uses the local calendar day in `tz` on which each drive started, even
+  when it ends after midnight. `mostDistanceKm` sums those drives' distances.
+  `longestStreak` is the longest run of consecutive local days with at least one
+  drive.
+- `highestPowerKw` is the session's highest recorded charger power, as
+  `ChargeSummary.maxPowerKw`.
+- Ties go to the earliest drive, session, day or run: the first to set a mark
+  keeps it.
 
 ## Tyre pressure history
 

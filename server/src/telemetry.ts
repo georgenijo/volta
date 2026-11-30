@@ -8,6 +8,7 @@ import { FleetSeries } from './fleet-series';
 import { FleetCharges, chargeGroups, coveredCharge, failedCharge, limited, telemetryChargeId, telemetryChargeVehicle, type ChargeCatalog, type ChargeWindow } from './fleet-charges';
 import { FleetLive, liveValues, teslamateCurrentMs, type LiveDrive, type LiveReading } from './fleet-live';
 import { TireHistory, type TireInput } from './tires';
+import { computeRecords } from './records';
 import { applyDriveEnergy, scoreFromStats, aggregateDriveScore } from './drive-parity';
 
 export class Telemetry {
@@ -818,6 +819,29 @@ export class Telemetry {
       FROM drives GROUP BY 1 ORDER BY 1 DESC`;
     if (rows.some(row => row._missingDistance)) throw new ApiError(409, 'data_unavailable', 'TeslaMate has incomplete drive distance for these mileage buckets');
     return rows.map(({ _missingDistance, ...fields }) => fields);
+  }
+  /** Personal records over every recorded drive and charge (see records.ts).
+   * Rows come from the same sources as the lists, without route previews or
+   * prices: the merged Fleet Telemetry view when it has windows, else TeslaMate. */
+  async records(id: number, timeZone = 'UTC') {
+    const all: ListInput = {from:null,to:null,before:null,beforeId:null,limit:Number.MAX_SAFE_INTEGER,minMinutes:10};
+    const drives = async () => {
+      const catalog=await this.driveCatalog(id);
+      if (catalog?.windows.length) return this.mergedDrives(id,all,catalog,false);
+      // Selecting only the measured columns lets PostgreSQL drop the address joins, as in mileage.
+      return this.sql`WITH drives AS (${this.driveSelect()} WHERE d.car_id = ${id} AND d.end_date IS NOT NULL AND ${this.measurableDrive()})
+        SELECT id, start, "end", "distanceKm", "durationMin", "energyUsedKwh", "efficiencyWhPerKm" FROM drives`;
+    };
+    const charges = async () => {
+      const catalog=await this.chargeCatalog(id);
+      if (catalog?.windows.length) return this.mergedCharges(id,all,catalog);
+      // Same energy and maximum power as chargeSelect, without its per-session averages and places.
+      return this.sql`SELECT cp.id, cp.start_date AS start, cp.end_date AS end, cp.charge_energy_added AS "energyAddedKwh",
+        (SELECT max(charger_power) FROM public.charges WHERE charging_process_id = cp.id) AS "maxPowerKw"
+        FROM public.charging_processes cp WHERE cp.car_id = ${id} AND cp.end_date IS NOT NULL`;
+    };
+    const [driveRows, chargeRows] = await Promise.all([drives(), charges()]);
+    return computeRecords(id, timeZone, driveRows, chargeRows);
   }
   async firmware(id: number) {
     return this.sql`SELECT version, end_date AS "installedAt", lag(version) OVER (ORDER BY end_date, id) AS "previousVersion" FROM public.updates

@@ -59,6 +59,11 @@ test('API replaces inaccurate overlapping TeslaMate drive and paginates across s
   expect(filtered.items[0].startAddress).toBe('Synthetic Home');
   const summary=await get('/v1/vehicles/1/summary?range=today');expect(summary.driveCount).toBe(3);expect(summary.distanceKm).toBeCloseTo(5+6*1.609344);
   const mileage=await get('/v1/vehicles/1/mileage?bucket=day');expect(mileage[0].driveCount).toBe(3);expect(mileage[0].distanceKm).toBeCloseTo(summary.distanceKm);
+  // Records read the same merged list: two telemetry trips plus TeslaMate drives 1 and 3,
+  // never the replaced drive 2. Drive 1 (5 km, yesterday) is the earliest of the longest.
+  const records=await get('/v1/vehicles/1/records');expect(records.driveCount).toBe(4);
+  expect(records.drives.longestKm).toMatchObject({id:1,value:5});
+  expect(records.days.mostDistanceKm.value).toBeCloseTo(summary.distanceKm);
 });
 test('binding mismatch and feature disabled retain TeslaMate; isolated manoeuvre drops without truncating pagination',async()=>{
   await tm(1,-1000,-400);await tm(2,300,1000);

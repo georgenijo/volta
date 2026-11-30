@@ -68,6 +68,7 @@ export function createApp(auth: Auth, telemetry: Telemetry, log: (entry: object)
   app.get('/v1/charges/:id', async c => c.json(await telemetry.charge(driveId(c.req.param('id')))));
   app.get('/v1/vehicles/:id/battery', async c => { const id = integer(c.req.param('id'), 'id'); await telemetry.vehicle(id); return c.json(await telemetry.battery(id)); });
   app.get('/v1/vehicles/:id/mileage', async c => { const id = integer(c.req.param('id'), 'id'); await telemetry.vehicle(id); return c.json(await telemetry.mileage(id, choice(c.req.query('bucket'), ['day','week','month'], 'month'))); });
+  app.get('/v1/vehicles/:id/records', async c => { const id = integer(c.req.param('id'), 'id'); await telemetry.vehicle(id); return c.json(await telemetry.records(id, timeZone(c.req.query('tz')))); });
   app.get('/v1/vehicles/:id/firmware', async c => { const id = integer(c.req.param('id'), 'id'); await telemetry.vehicle(id); return c.json(await telemetry.firmware(id)); });
   app.get('/v1/vehicles/:id/tires', async c => c.json(await telemetry.tires(integer(c.req.param('id'), 'id'), tireInput(c.req.query()))));
   app.get('/v1/vehicles/:id/places', async c => { await telemetry.vehicle(integer(c.req.param('id'), 'id')); return c.json(await telemetry.places()); });

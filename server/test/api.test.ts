@@ -36,7 +36,7 @@ describe('pairing and authorization', () => {
     expect((await r.json() as any).teslamate.reachable).toBe(true);
   });
   test('all contracted private endpoints require a token', async () => {
-    for (const path of ['/v1/me','/v1/vehicles','/v1/vehicles/1/status','/v1/vehicles/1/summary','/v1/vehicles/1/timeline','/v1/vehicles/1/drives','/v1/drives/1','/v1/vehicles/1/charges','/v1/charges/1','/v1/vehicles/1/idles','/v1/vehicles/1/battery','/v1/vehicles/1/mileage','/v1/vehicles/1/firmware','/v1/vehicles/1/places']) {
+    for (const path of ['/v1/me','/v1/vehicles','/v1/vehicles/1/status','/v1/vehicles/1/summary','/v1/vehicles/1/timeline','/v1/vehicles/1/drives','/v1/drives/1','/v1/vehicles/1/charges','/v1/charges/1','/v1/vehicles/1/idles','/v1/vehicles/1/battery','/v1/vehicles/1/mileage','/v1/vehicles/1/records','/v1/vehicles/1/firmware','/v1/vehicles/1/places']) {
       const r = await request(path, {}, false); expect(r.status).toBe(401); expect((await r.json() as any).error.code).toBe('unauthorized');
     }
     expect((await request('/v1/vehicles/1/commands/wake', { method: 'POST' }, false)).status).toBe(401);
@@ -668,6 +668,33 @@ describe('metric telemetry contract', () => {
     const firmware = await json('/v1/vehicles/1/firmware'); expect(firmware[0].previousVersion).toBe('2026.1'); expect(firmware[1].previousVersion).toBeNull();
     const places = await json('/v1/vehicles/1/places'); expect(places.find((r:any) => r.id===1).costPerKwh).toBe(0.2); expect(places.find((r:any) => r.id===2).costPerKwh).toBeNull();
   });
+  test('records name the best finished drives, days and charges from TeslaMate history', async () => {
+    const day = (offset: number) => new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate() - offset)).toISOString().slice(0, 10);
+    const r = await json('/v1/vehicles/1/records');
+    expect(r.vehicleId).toBe(1); expect(r.timeZone).toBe('UTC'); expect(r.driveCount).toBe(4); expect(r.chargeCount).toBe(1);
+    // Every fixture drive is 150 Wh/km and three run 60 minutes: ties go to the earliest, drive 1.
+    expect(r.drives.longestKm).toMatchObject({ id: 1, value: 40 }); expect(r.drives.longestMin).toMatchObject({ id: 1, value: 60 });
+    expect(r.drives.mostEfficientWhPerKm.id).toBe(1); expect(r.drives.mostEfficientWhPerKm.value).toBeCloseTo(150); expect(r.drives.efficiencyDrives).toBe(4);
+    expect(r.days.mostDistanceKm).toEqual({ day: day(2), value: 60, driveCount: 2 });
+    expect(r.days.longestStreak).toEqual({ days: 2, firstDay: day(2), lastDay: day(1) });
+    expect(r.charges.mostEnergyKwh).toMatchObject({ id: 1, value: 21 }); expect(r.charges.highestPowerKw).toMatchObject({ id: 1, value: 11 });
+    expect(r.firstDriveAt).toBe((await json('/v1/drives/1')).start);
+    // An open drive or session is still growing and holds no record.
+    await owner`INSERT INTO drives(id,car_id,start_date,distance,duration_min) VALUES(20,1,now() AT TIME ZONE 'UTC'-interval '10 minutes',900,10)`;
+    await owner`INSERT INTO charging_processes(id,car_id,position_id,start_date,charge_energy_added) VALUES(20,1,6,now() AT TIME ZONE 'UTC'-interval '5 minutes',90)`;
+    const open = await json('/v1/vehicles/1/records'); expect(open.drives.longestKm.id).toBe(1); expect(open.charges.mostEnergyKwh.id).toBe(1); expect(open.driveCount).toBe(4);
+    // Unmeasured energy drops a drive from the efficiency record without inventing a zero.
+    await owner`UPDATE drives SET end_rated_range_km = NULL WHERE id = 1`; await owner`UPDATE positions SET rated_battery_range_km = NULL WHERE id = 3`;
+    const partial = await json('/v1/vehicles/1/records'); expect(partial.drives.mostEfficientWhPerKm.id).toBe(2); expect(partial.drives.efficiencyDrives).toBe(3);
+    // A car with no history has null records; another car's sessions never leak in.
+    const empty = await json('/v1/vehicles/2/records'); expect(empty.drives.longestKm).toBeNull(); expect(empty.days.longestStreak).toBeNull(); expect(empty.charges.mostEnergyKwh).toBeNull();
+    expect((await json('/v1/vehicles/3/records')).charges.mostEnergyKwh).toMatchObject({ id: 2, value: 20 });
+    // The zone moves the calendar days; a bad zone or unknown car is rejected.
+    // At UTC+14 drive 2 (11:00 UTC) moves onto the next local day with drives 3 and 4: 20+30+15 km.
+    expect((await json('/v1/vehicles/1/records?tz=Pacific/Kiritimati')).days.mostDistanceKm).toEqual({ day: day(1), value: 65, driveCount: 3 });
+    expect((await request('/v1/vehicles/1/records?tz=%2B05:00')).status).toBe(400);
+    expect((await request('/v1/vehicles/99/records')).status).toBe(404);
+  });
   test('unknown measurements cannot silently turn aggregate energy into a partial total', async () => {
     await owner`UPDATE drives SET end_rated_range_km = NULL WHERE id = 1`;
     await owner`UPDATE positions SET rated_battery_range_km = NULL WHERE id = 3`;
@@ -726,6 +753,8 @@ describe('metric telemetry contract', () => {
     expect(drives.items.every((d:any)=>d.route.length<=64)).toBe(true);
     expect(drives.items.every((d:any)=>d.electricityRatePerKwh>0)).toBe(true);
     const mileage = await timed('mileage', '/v1/vehicles/1/mileage'); expect(mileage.length).toBeGreaterThan(1);
+    // Before the coordinate-fallback step below clears end positions, so it compares with mileage.
+    const records = await timed('records', '/v1/vehicles/1/records'); expect(records.driveCount).toBeGreaterThan(2500); expect(records.charges.mostEnergyKwh).not.toBeNull();
     const idles = await timed('idles', '/v1/vehicles/1/idles?limit=50'); expect(idles.items).toHaveLength(50);
     await owner`UPDATE drives SET end_position_id=NULL WHERE id>12450`;
     const fallbackIdles = await timed('idleCoordinatesFallback', '/v1/vehicles/1/idles?limit=50');
