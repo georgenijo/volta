@@ -251,13 +251,13 @@ extension BatteryCareView {
         }
 
         func bandAccessibilityValue(_ band: BatteryCare.Band) -> String {
-            "\(shareText(band)) of \(idlesComplete ? "recorded" : "loaded") parked time, \(BatteryCare.parkedTime(band.minutes))"
+            "\(shareText(band)) of \(idlesComplete ? "" : "loaded ")parked time with a recorded level, \(BatteryCare.parkedTime(band.minutes))"
         }
 
         /// Shown only when some known parked time sat below the low level.
         var lowShareLine: String? {
             guard let low = care.lowShare, low > 0 else { return nil }
-            return "\(VoltaFormat.number(low * 100, digits: 0))% of \(idlesComplete ? "" : "loaded ")parked time below \(BatteryCare.lowLevel)%."
+            return "\(VoltaFormat.number(low * 100, digits: 0))% of \(idlesComplete ? "" : "loaded ")parked time with a recorded level was below \(BatteryCare.lowLevel)%."
         }
 
         var unknownLine: String? {
