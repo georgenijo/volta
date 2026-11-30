@@ -291,6 +291,34 @@ final class BatteryCareTests: XCTestCase {
         XCTAssertEqual(BatteryCareView.Snapshot(care: care()).copy.fullChargesValue, "0")
     }
 
+    func testPartialChargingWithParkedContentQualifiesEveryCount() async throws {
+        // Parked time keeps the Sessions section on screen; no charge loads before the cursor repeats.
+        let source = IdleWindowSource(idles: [stop(8, hoursAgo: 5, hours: 1, from: 60, to: 60)], repeatsChargeCursor: true)
+        let snapshot = try await BatteryCareView.fetch(source: source, vehicleID: MockDataSource.vehicleID, now: now)
+        XCTAssertFalse(snapshot.care.isEmpty, "the page shows content, so the Sessions section is visible")
+        XCTAssertEqual(snapshot.care.sessions, 0)
+        let copy = snapshot.copy
+        XCTAssertEqual(copy.fastValue, "—", "an unloaded history could hold DC sessions")
+        XCTAssertEqual(copy.fastCaption, "history partial")
+        XCTAssertEqual(copy.fullChargesValue, "—")
+        XCTAssertEqual(copy.fullChargesCaption, "history partial")
+        XCTAssertEqual(copy.addedCaption, "history partial")
+        XCTAssertEqual(copy.completedCaption, "loaded; history partial")
+        XCTAssertEqual(copy.lowPlugInLine, "No completed charging sessions loaded; the history is partial.")
+    }
+
+    func testDCFastWordingFollowsChargeCompleteness() {
+        let c = care(charges: [charge(1, from: 40, to: 80, fast: true), charge(2, daysAgo: 2, from: 30, to: 70)])
+        let partial = BatteryCareView.Copy(care: c, isComplete: false, chargesComplete: false, idlesComplete: true)
+        XCTAssertEqual(partial.fastValue, "1")
+        XCTAssertEqual(partial.fastCaption, "50% of loaded sessions")
+        let complete = BatteryCareView.Copy(care: c, isComplete: true, chargesComplete: true, idlesComplete: true)
+        XCTAssertEqual(complete.fastCaption, "50% of sessions")
+        let none = BatteryCareView.Copy(care: care(), isComplete: true, chargesComplete: true, idlesComplete: true)
+        XCTAssertEqual(none.fastValue, "0")
+        XCTAssertEqual(none.fastCaption, "no sessions")
+    }
+
     func testPartialIdlesQualifyTheUnknownParkedLine() {
         let c = care(idles: [stop(1, hoursAgo: 5, hours: 2, from: nil, to: nil)])
         let partial = BatteryCareView.Copy(care: c, isComplete: false, chargesComplete: true, idlesComplete: false)

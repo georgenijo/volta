@@ -180,8 +180,7 @@ struct BatteryCareView: View {
             ScreenKit.Metric(label: "Completed", value: "\(care.sessions)", caption: copy.completedCaption)
             ScreenKit.Metric(label: "Added", value: care.averageAdded.map { "+" + VoltaFormat.number($0, digits: 0) } ?? "—",
                              unit: care.averageAdded == nil ? nil : "pts", caption: copy.addedCaption)
-            ScreenKit.Metric(label: "DC fast", value: "\(care.fastSessions)",
-                             caption: care.sessions > 0 ? "\(VoltaFormat.number(Double(care.fastSessions) / Double(care.sessions) * 100, digits: 0))% of sessions" : nil)
+            ScreenKit.Metric(label: "DC fast", value: copy.fastValue, caption: copy.fastCaption)
             ScreenKit.Metric(label: "To 100%", value: copy.fullChargesValue, caption: copy.fullChargesCaption)
         }
         .voltaFocusIn(1)
@@ -309,6 +308,15 @@ extension BatteryCareView {
             if care.addedSessions > 0 { return "average over \(care.addedSessions) of \(care.sessions) with both levels" }
             if care.sessions == 0 { return chargesComplete ? "no sessions" : "history partial" }
             return chargesComplete ? "no session with both levels gained charge" : "no loaded session with both levels gained charge"
+        }
+
+        /// The DC fast count, or a dash when no session loaded from a partial history.
+        var fastValue: String { care.sessions == 0 && !chargesComplete ? "—" : "\(care.fastSessions)" }
+
+        var fastCaption: String {
+            guard care.sessions > 0 else { return chargesComplete ? "no sessions" : "history partial" }
+            let share = VoltaFormat.number(Double(care.fastSessions) / Double(care.sessions) * 100, digits: 0)
+            return chargesComplete ? "\(share)% of sessions" : "\(share)% of loaded sessions"
         }
 
         /// The 100% count, or a dash when it can't be known.
