@@ -59,6 +59,32 @@ test('API replaces inaccurate overlapping TeslaMate drive and paginates across s
   expect(filtered.items[0].startAddress).toBe('Synthetic Home');
   const summary=await get('/v1/vehicles/1/summary?range=today');expect(summary.driveCount).toBe(3);expect(summary.distanceKm).toBeCloseTo(5+6*1.609344);
   const mileage=await get('/v1/vehicles/1/mileage?bucket=day');expect(mileage[0].driveCount).toBe(3);expect(mileage[0].distanceKm).toBeCloseTo(summary.distanceKm);
+  // Records read the same merged list: two telemetry trips plus TeslaMate drives 1 and 3,
+  // never the replaced drive 2. Drive 1 (5 km, yesterday) is the earliest of the longest.
+  const records=await get('/v1/vehicles/1/records');expect(records.driveCount).toBe(4);
+  expect(records.drives.longestKm).toMatchObject({id:1,value:5});
+  expect(records.days.mostDistanceKm.value).toBeCloseTo(summary.distanceKm);
+});
+test('records leave out a telemetry trip that is still running',async()=>{
+  await tm(1,-1000,-400);await trip(0,1200);
+  const finished=await get('/v1/vehicles/1/records');const fleet=finished.drives.longestKm;
+  expect(fleet.id).toBeLessThan(0);expect(finished.driveCount).toBe(2);
+  await owner`UPDATE volta_telemetry.sessions SET end_reason='open'`;
+  expect((await get('/v1/vehicles/1/drives')).items.some((r:any)=>r.id===fleet.id)).toBe(true);
+  const running=await get('/v1/vehicles/1/records');expect(running.drives.longestKm.id).toBe(1);expect(running.driveCount).toBe(1);
+  expect(running.days.longestStreak.days).toBe(1);
+});
+test('records resolve sources exactly as the list does at sub-millisecond GPS edges',async()=>{
+  // No odometer and GPS points 120.0005 s apart: millisecond JavaScript sees
+  // 120 s edges, microsecond SQL would not. Records must hide the same drive.
+  await tm(1,-30,640);
+  await owner`INSERT INTO volta_telemetry.sessions(vehicle_id,kind,start_ts,end_ts,start_reason,end_reason,membership,payloads) VALUES (1,'drive',${at(0)},${at(601)},'gear','gear','complete',100)`;
+  await owner`INSERT INTO volta_telemetry.samples(vehicle_id,field,source_ts,received_at,value_num,latitude,longitude,invalid,quality,payload_id,source_unit)
+    SELECT 1,'Location',${at(0)}::timestamptz+i*interval '120.0005 seconds',${at(0)}::timestamptz+i*interval '120.0005 seconds',NULL,37.7+i*.01,-122.4,false,'ok','edge-'||i,''
+    FROM generate_series(0,5) i`;
+  const listed=(await get('/v1/vehicles/1/drives')).items,records=await get('/v1/vehicles/1/records');
+  expect(records.driveCount).toBe(listed.length);
+  expect(listed.map((r:any)=>r.id)).toContain(records.drives.longestKm.id);
 });
 test('binding mismatch and feature disabled retain TeslaMate; isolated manoeuvre drops without truncating pagination',async()=>{
   await tm(1,-1000,-400);await tm(2,300,1000);

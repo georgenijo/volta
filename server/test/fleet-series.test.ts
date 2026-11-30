@@ -401,6 +401,12 @@ test('drive energy falls back to exact-bound endpoints, with lifetime precedence
   await datum('EnergyRemaining',50,start,'first'); await datum('EnergyRemaining',45,finish,'last');
   let d=await get('/v1/drives/1'); expect(d.energyUsedKwh).toBe(5);expect(d.energySource).toBe('fleet_energy_remaining');
   const list=(await get('/v1/vehicles/1/drives')).items.find((r:any)=>r.id===1);expect(list.energyUsedKwh).toBe(5);
+  // Records apply the same fallback: their efficiency record matches the list's best.
+  const listed=(await get('/v1/vehicles/1/drives')).items.filter((r:any)=>r.distanceKm>=10 && r.energyUsedKwh>0);
+  const records=await get('/v1/vehicles/1/records');expect(records.drives.efficiencyDrives).toBe(listed.length);
+  expect(records.drives.efficiencyDrives).toBeGreaterThan(0);
+  expect(records.drives.mostEfficientWhPerKm.value).toBeCloseTo(Math.min(...listed.map((r:any)=>r.efficiencyWhPerKm)));
+  expect(listed.some((r:any)=>r.id===records.drives.mostEfficientWhPerKm.id && r.energySource==='fleet_energy_remaining')).toBe(true);
   await datum('LifetimeEnergyUsed',100,start,'first');await datum('LifetimeEnergyUsed',104,finish,'last');
   d=await get('/v1/drives/1');expect(d.energyUsedKwh).toBe(4);expect(d.energySource).toBe('fleet_lifetime_energy');
   await datum('LifetimeEnergyUsed',90,at(60),'reset');
@@ -415,6 +421,20 @@ test('drive energy falls back to exact-bound endpoints, with lifetime precedence
 });
 
 
+test('records recover Fleet energy across a whole history in batches',async()=>{
+  // 12,000 finished drives without rated-range energy: one UNION ALL over all of
+  // them exceeded PostgreSQL's stack depth and lost every fallback.
+  await owner`UPDATE drives SET start_rated_range_km=NULL,end_rated_range_km=NULL WHERE id=1`;
+  await owner`UPDATE positions SET rated_battery_range_km=NULL WHERE drive_id=1`;
+  const finish=(await owner`SELECT end_date FROM drives WHERE id=1`)[0]!.end_date;
+  await datum('EnergyRemaining',50,start,'first'); await datum('EnergyRemaining',45,finish,'last');
+  await owner`INSERT INTO drives(id,car_id,start_date,end_date,distance,duration_min)
+    SELECT 1000+i,1,timestamp '2020-01-01'+i*interval '3 hours',timestamp '2020-01-01'+i*interval '3 hours'+interval '20 minutes',12,20 FROM generate_series(0,11999) i`;
+  const records=await get('/v1/vehicles/1/records');
+  const listed=(await get('/v1/vehicles/1/drives')).items.find((r:any)=>r.id===1);
+  expect(listed.energySource).toBe('fleet_energy_remaining');
+  expect(records.drives.mostEfficientWhPerKm.id).toBe(1);expect(records.drives.mostEfficientWhPerKm.value).toBeCloseTo(listed.efficiencyWhPerKm);
+},60000);
 test('page energy batches disjoint and overlapping windows into three queries',async()=>{
   for (const id of [1,2,3]) {
     const [d]=await owner`SELECT start_date AS start,end_date AS finish FROM drives WHERE id=${id}`;

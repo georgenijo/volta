@@ -56,6 +56,9 @@ test('telemetry charge replaces the overlapping TeslaMate process, paginates acr
   const second=await get(`/v1/vehicles/1/charges?limit=1&cursor=${first.nextCursor}`);
   expect(second.items.map((r:any)=>r.id)).toEqual([11]);expect(second.items[0].source).toBe('teslamate');expect(second.items[0].fastChargerBrand).toBeNull();expect(second.nextCursor).toBeNull();
   const filtered=await get(`/v1/vehicles/1/charges?from=${at(-60).toISOString()}&to=${at(60).toISOString()}`);expect(filtered.items.map((r:any)=>r.id)).toEqual([c.id]);
+  // Records read the merged list: the telemetry session holds both records, replaced TeslaMate 10 is not counted.
+  const records=await get('/v1/vehicles/1/records');expect(records.chargeCount).toBe(2);
+  expect(records.charges.mostEnergyKwh.id).toBe(c.id);expect(records.charges.highestPowerKw).toMatchObject({id:c.id,value:196});
   const detail=await get(`/v1/charges/${c.id}`);
   expect(detail.energyAddedKwh).toBe(c.energyAddedKwh);expect(detail.efficiency).toBeNull();expect(detail._cursorStart).toBeUndefined();
   expect(detail.samples.length).toBeGreaterThan(3);expect(detail.samples.length).toBeLessThanOrEqual(2000);
@@ -120,6 +123,24 @@ test('an open telemetry session without an observed stop cannot replace TeslaMat
   await owner`UPDATE volta_telemetry.sessions SET end_reason='open' WHERE kind='charge'`;
   await owner`DELETE FROM volta_telemetry.samples WHERE field='DCChargingPower' AND source_ts=${at(1680)}`;
   expect((await list()).map((r:any)=>r.id)).toEqual([22]);
+});
+test('records leave out a standalone telemetry charge that is still running',async()=>{
+  await owner`UPDATE volta_telemetry.sessions SET end_reason='open' WHERE kind='charge'`;
+  const shown=await list();expect(shown).toHaveLength(1);expect(shown[0].id).toBeLessThan(0);
+  const records=await get('/v1/vehicles/1/records');expect(records.chargeCount).toBe(0);
+  expect(records.charges).toEqual({mostEnergyKwh:null,highestPowerKw:null});
+});
+test('records merge a long overlapping history without re-scanning it',async()=>{
+  // 600 TeslaMate processes, each overlapped by a telemetry session. Before each
+  // candidate was prefetched once, the unbounded merge re-scanned the rest of the
+  // list every step: about 1 s at 300, growing much faster than the history.
+  await owner`INSERT INTO charging_processes(id,car_id,position_id,start_date,end_date,duration_min,charge_energy_added)
+    SELECT 100+i,1,6,timestamp '2025-01-01'+i*interval '1 day',timestamp '2025-01-01'+i*interval '1 day'+interval '1 hour',60,20 FROM generate_series(0,599) i`;
+  await owner`INSERT INTO volta_telemetry.sessions(vehicle_id,kind,start_ts,end_ts,start_reason,end_reason,membership,payloads)
+    SELECT 1,'charge',timestamptz '2025-01-01 00:30Z'+i*interval '1 day',timestamptz '2025-01-01 02:00Z'+i*interval '1 day','charge_state','charge_state','complete',10 FROM generate_series(0,599) i`;
+  const started=performance.now(),records=await get('/v1/vehicles/1/records');
+  expect(performance.now()-started).toBeLessThan(3000);
+  expect(records.chargeCount).toBe((await telemetry.charges(1,{from:null,to:null,before:null,beforeId:null,limit:Number.MAX_SAFE_INTEGER,minMinutes:10})).length);
 });
 test('a failed sibling hydration keeps the shared TeslaMate process',async()=>{
   await owner`DELETE FROM volta_telemetry.sessions WHERE kind='charge'`;
