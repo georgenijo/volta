@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { SpeedEfficiencyHistory, minBandKm, shapeBands, shiftDays, speedEfficiencyInput } from '../src/speed-efficiency';
+import { SpeedEfficiencyHistory, minBandKm, shapeBands, shiftDays, speedEfficiencyWindow } from '../src/speed-efficiency';
 
 // Synthetic per-band sums in the shape the query returns (band NULL is the totals row).
 test('bands come out in speed order with an open top band; empty and slow rows are dropped', () => {
@@ -19,11 +19,15 @@ test('bands come out in speed order with an open top band; empty and slow rows a
   expect(total?.slow_km).toBe(0.4);
 });
 
-test('input accepts UTC instants only and requires from before to', () => {
-  expect(speedEfficiencyInput({})).toEqual({ from: null, to: null });
-  expect(speedEfficiencyInput({ from: '2026-01-01T00:00:00Z' }).from).toBe('2026-01-01T00:00:00.000000Z');
-  expect(() => speedEfficiencyInput({ from: '2026-01-01' })).toThrow();
-  expect(() => speedEfficiencyInput({ from: '2026-02-01T00:00:00Z', to: '2026-02-01T00:00:00Z' })).toThrow();
+test('the window resolves its defaults and refuses every bad bound as input', () => {
+  const now = new Date('2026-06-01T00:00:00.000Z');
+  expect(speedEfficiencyWindow({}, now)).toEqual({ from: '2025-06-01T00:00:00.000000Z', to: '2026-06-01T00:00:00.000000Z' });
+  expect(speedEfficiencyWindow({ from: '2026-01-01T00:00:00Z' }, now).from).toBe('2026-01-01T00:00:00.000000Z');
+  // The default from keeps to's microseconds.
+  expect(speedEfficiencyWindow({ to: '2026-05-01T00:00:00.000501Z' }, now)).toEqual({ from: '2025-05-01T00:00:00.000501Z', to: '2026-05-01T00:00:00.000501Z' });
+  for (const query of [{ from: '2026-01-01' }, { from: '2026-02-01T00:00:00Z', to: '2026-02-01T00:00:00Z' }, { from: '2026-07-01T00:00:00Z' },
+    { from: '0000-01-01T00:00:00Z' }, { to: '0001-01-01T00:00:00Z' }])
+    expect(() => speedEfficiencyWindow(query, now)).toThrow(expect.objectContaining({ status: 400 }));
 });
 
 test('a float sum a hair under the threshold still states Wh/km', () => {
@@ -40,19 +44,17 @@ test('one query at a time per instance; a concurrent request is refused, then th
   let release!: (rows: object[]) => void;
   const calls: unknown[][] = [];
   const sql = ((_: TemplateStringsArray, ...values: unknown[]) => { calls.push(values); return new Promise(r => { release = r; }); }) as any;
-  const history = new SpeedEfficiencyHistory(sql, () => new Date('2026-06-01T00:00:00.000Z'));
-  const first = history.read(1, { from: null, to: '2026-05-01T00:00:00.000501Z' });
-  await expect(history.read(1, { from: null, to: null })).rejects.toMatchObject({ status: 429, code: 'busy' });
+  const history = new SpeedEfficiencyHistory(sql), window = { from: '2025-05-01T00:00:00.000501Z', to: '2026-05-01T00:00:00.000501Z' };
+  const first = history.read(1, window);
+  await expect(history.read(1, window)).rejects.toMatchObject({ status: 429, code: 'busy' });
   release([]);
   const r = await first;
-  expect(r.from).toBe('2025-05-01T00:00:00.000501Z'); expect(r.to).toBe('2026-05-01T00:00:00.000501Z');
-  expect(calls[0]).toContain('2026-05-01T00:00:00.000501Z');
-  const second = history.read(1, { from: null, to: null }); release([]);
-  expect((await second).to).toBe('2026-06-01T00:00:00.000000Z');
+  // The bounds are queried and echoed exactly.
+  expect(r.from).toBe(window.from); expect(r.to).toBe(window.to); expect(calls[0]).toContain(window.to);
+  const second = history.read(1, window); release([]);
+  expect((await second).bands).toEqual([]);
   // A failed query reopens the gate too.
   const failing = new SpeedEfficiencyHistory((() => Promise.reject(new Error('boom'))) as any);
-  await expect(failing.read(1, { from: null, to: null })).rejects.toThrow('boom');
-  await expect(failing.read(1, { from: null, to: null })).rejects.toThrow('boom');
-  // Year 0 is not a PostgreSQL timestamp: refused as input, not a 503.
-  await expect(history.read(1, { from: null, to: '0001-01-01T00:00:00.000000Z' })).rejects.toMatchObject({ status: 400 });
+  await expect(failing.read(1, window)).rejects.toThrow('boom');
+  await expect(failing.read(1, window)).rejects.toThrow('boom');
 });

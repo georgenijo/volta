@@ -770,8 +770,13 @@ describe('metric telemetry contract', () => {
       expect((await request(`/v1/vehicles/1/speed-efficiency?${query}`)).status).toBe(400);
     expect((await request('/v1/vehicles/99/speed-efficiency')).status).toBe(404);
     // Off by default: without SPEED_EFFICIENCY_ENABLED the server has no instance and answers 501.
-    const off = await createApp(auth, telemetry, () => {}).request('/v1/vehicles/1/speed-efficiency', { headers: { Authorization: `Bearer ${token}` } });
+    const disabled = createApp(auth, telemetry, () => {}), offGet = (path: string) => disabled.request(path, { headers: { Authorization: `Bearer ${token}` } });
+    const off = await offGet('/v1/vehicles/1/speed-efficiency');
     expect(off.status).toBe(501); expect((await off.json() as any).error.code).toBe('speed_efficiency_unavailable');
+    // Precedence, enabled or not: any bad window is 400 first, then an unknown car 404, then a disabled server 501.
+    for (const query of ['from=yesterday', 'from=0000-01-01T00:00:00Z', 'to=0001-01-01T00:00:00Z', `from=${new Date(Date.now() + 86_400_000).toISOString().slice(0, 19)}Z`])
+      for (const car of [1, 99]) expect([query, car, (await offGet(`/v1/vehicles/${car}/speed-efficiency?${query}`)).status]).toEqual([query, car, 400]);
+    expect((await offGet('/v1/vehicles/99/speed-efficiency')).status).toBe(404);
   });
   test('unknown measurements cannot silently turn aggregate energy into a partial total', async () => {
     await owner`UPDATE drives SET end_rated_range_km = NULL WHERE id = 1`;

@@ -9,7 +9,7 @@ import { commandName, commandParams, idempotencyKey } from './commands';
 import type { ChargingHistory } from './history';
 import type { DriveDetail } from './drive-detail';
 import { tireInput } from './tires';
-import { speedEfficiencyInput, type SpeedEfficiencyHistory } from './speed-efficiency';
+import { speedEfficiencyWindow, type SpeedEfficiencyHistory } from './speed-efficiency';
 import { choice, driveId, integer, listInput, page, timeZone } from './validation';
 
 type Device = Awaited<ReturnType<Auth['authenticate']>>;
@@ -74,9 +74,10 @@ export function createApp(auth: Auth, telemetry: Telemetry, log: (entry: object)
   app.get('/v1/vehicles/:id/firmware', async c => { const id = integer(c.req.param('id'), 'id'); await telemetry.vehicle(id); return c.json(await telemetry.firmware(id)); });
   // Off unless SPEED_EFFICIENCY_ENABLED=true (index.ts): it scans every drive sample in its window.
   app.get('/v1/vehicles/:id/speed-efficiency', async c => {
-    const id = integer(c.req.param('id'), 'id'), input = speedEfficiencyInput(c.req.query()); await telemetry.vehicle(id);
+    // Precedence: any invalid id or window is 400, then an unknown car 404, then a disabled server 501.
+    const id = integer(c.req.param('id'), 'id'), window = speedEfficiencyWindow(c.req.query(), new Date()); await telemetry.vehicle(id);
     if (!speedEfficiency) throw new ApiError(501, 'speed_efficiency_unavailable', 'Efficiency by speed is not enabled on this server');
-    return c.json(await speedEfficiency.read(id, input));
+    return c.json(await speedEfficiency.read(id, window));
   });
   app.get('/v1/vehicles/:id/tires', async c => c.json(await telemetry.tires(integer(c.req.param('id'), 'id'), tireInput(c.req.query()))));
   app.get('/v1/vehicles/:id/places', async c => { await telemetry.vehicle(integer(c.req.param('id'), 'id')); return c.json(await telemetry.places()); });

@@ -35,7 +35,8 @@ export const defaultDays = 365;
 /** Values outside these bounds are sensor faults, not driving. */
 export const plausible = { maxSpeedKph: 300, maxAbsPowerKw: 1000 } as const;
 
-export type SpeedEfficiencyInput = { from: string | null; to: string | null };
+/** The effective window: validated UTC instants with six fractional digits. */
+export type SpeedEfficiencyWindow = { from: string; to: string };
 export type SpeedBand = { minKph: number; maxKph: number | null; distanceKm: number; energyKwh: number; whPerKm: number | null;
   minutes: number; intervals: number; drives: number };
 export type SpeedEfficiency = {
@@ -45,12 +46,6 @@ export type SpeedEfficiency = {
   coverage: { drives: number; distanceKm: number; minutes: number; intervals: number; belowMinSpeedKm: number; whPerKm: number | null };
 };
 
-export function speedEfficiencyInput(query: Record<string, string | undefined>): SpeedEfficiencyInput {
-  const from = timestamp(query.from), to = timestamp(query.to);
-  if (from && to && from >= to) throw invalid('from must precede to');
-  return { from, to };
-}
-
 /** Shifts a validated `…SS.ffffffZ` instant by whole days, keeping its microseconds. */
 export function shiftDays(at: string, days: number): string {
   const ms = new Date(at.slice(0, 23) + 'Z').getTime() + days * 86_400_000;
@@ -59,6 +54,17 @@ export function shiftDays(at: string, days: number): string {
 
 /** PostgreSQL timestamps have no year 0; earlier instants are refused, not a 503. */
 const supported = (at: string) => /^\d{4}/.test(at) && at.slice(0, 4) >= '0001';
+
+/** Resolves and validates the whole window (400 on any problem) before the
+ * route looks up the vehicle or checks the flag: `to` defaults to `now`, `from`
+ * to `defaultDays` before `to`; `from` must precede `to`; both from year 0001. */
+export function speedEfficiencyWindow(query: Record<string, string | undefined>, now: Date): SpeedEfficiencyWindow {
+  const from = timestamp(query.from), to = timestamp(query.to) ?? timestamp(now.toISOString())!;
+  const start = from ?? shiftDays(to, -defaultDays);
+  if (!supported(start) || !supported(to)) throw invalid('Dates must be in year 0001 or later');
+  if (start >= to) throw invalid('from must precede to');
+  return { from: start, to };
+}
 
 /** Below `minBandKm` no Wh/km is stated. The tolerance (1 µm) keeps a float
  * sum such as 180 one-second intervals at 20 km/h (0.9999999999999974) at 1 km. */
@@ -80,16 +86,13 @@ export function shapeBands(rows: Row[]): { bands: SpeedBand[]; total: Row | unde
 
 export class SpeedEfficiencyHistory {
   private running = false;
-  constructor(private sql: DB, private clock: () => Date = () => new Date()) {}
+  constructor(private sql: DB) {}
 
-  async read(id: number, input: SpeedEfficiencyInput): Promise<SpeedEfficiency> {
-    const now = this.clock(), to = input.to ?? timestamp(now.toISOString())!;
-    if (input.from && !input.to && +new Date(input.from) >= +now) throw invalid('from must precede to');
-    const from = input.from ?? shiftDays(to, -defaultDays);
-    if (!supported(from) || !supported(to)) throw invalid('Dates must be in year 0001 or later');
+  /** `window` comes from `speedEfficiencyWindow`. */
+  async read(id: number, window: SpeedEfficiencyWindow): Promise<SpeedEfficiency> {
     if (this.running) throw new ApiError(429, 'busy', 'An efficiency-by-speed request is already running; retry shortly');
     this.running = true;
-    try { return await this.query(id, from, to); } finally { this.running = false; }
+    try { return await this.query(id, window.from, window.to); } finally { this.running = false; }
   }
 
   private async query(id: number, from: string, to: string): Promise<SpeedEfficiency> {

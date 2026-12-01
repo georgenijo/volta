@@ -686,7 +686,9 @@ runs one at a time: a request made while one is running gets
 Query: optional `from` and `to` (ISO 8601 UTC instants with up to six
 fractional digits, `from` inclusive, `to` exclusive). `to` defaults to now and
 `from` to 365 days before `to`; `from` must precede `to` or, without one, now,
-and both must be in year 0001 or later. Bad values are 400. The response
+and both must be in year 0001 or later. The whole window is checked first,
+whether or not the endpoint is enabled: any bad value is 400, then an unknown
+car is 404, then a disabled server is 501. The response
 repeats the effective bounds exactly, to the microsecond.
 
 ```json
@@ -726,7 +728,8 @@ repeats the effective bounds exactly, to the microsecond.
   are not banded; their distance is `coverage.belowMinSpeedKm`.
 - A band with no counted interval is absent, never zero. A band or the total
   with less than `minBandKm` of distance states `whPerKm: null` while still
-  reporting its sums. `coverage` totals the banded intervals; `drives` counts
+  reporting its sums. The comparison allows one micrometre (1e-9 km) of
+  floating-point rounding, so a summed 0.999999999… km counts as 1 km. `coverage` totals the banded intervals; `drives` counts
   distinct drives, not a sum of the bands.
 - Samples are assigned to the window by their own timestamps, so a drive that
   crosses `from` or `to` contributes only its intervals inside the window.
