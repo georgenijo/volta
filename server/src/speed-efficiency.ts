@@ -1,5 +1,5 @@
 import type { DB, Row } from './db';
-import { invalid } from './errors';
+import { ApiError, invalid } from './errors';
 import { timestamp } from './validation';
 
 /** Efficiency by speed (parity S3): battery energy per distance in 10 km/h
@@ -12,8 +12,12 @@ import { timestamp } from './validation';
  * a band's Wh/km is distance-weighted. An interval counts only when both ends
  * recorded speed and power and it lasts at most `maxGapSeconds`; anything
  * longer is a gap in the record, never bridged or interpolated. Power is the
- * battery's (driving plus climate and other loads; regen is negative), as
- * TeslaMate records it. */
+ * `power` field TeslaMate records (regen negative); energy is an estimate
+ * integrated from it, not a metered figure.
+ *
+ * Off by default (SPEED_EFFICIENCY_ENABLED): the query reads and sorts every
+ * drive sample in its window, so one instance runs at most one at a time and
+ * a concurrent request is refused rather than queued on the shared pool. */
 
 /** Width of a speed band. */
 export const bandKph = 10;
@@ -35,7 +39,7 @@ export type SpeedEfficiencyInput = { from: string | null; to: string | null };
 export type SpeedBand = { minKph: number; maxKph: number | null; distanceKm: number; energyKwh: number; whPerKm: number | null;
   minutes: number; intervals: number; drives: number };
 export type SpeedEfficiency = {
-  vehicleId: number; source: 'teslamate'; from: Date; to: Date;
+  vehicleId: number; source: 'teslamate'; from: string; to: string;
   bandKph: number; minSpeedKph: number; maxGapSeconds: number; minBandKm: number;
   bands: SpeedBand[];
   coverage: { drives: number; distanceKm: number; minutes: number; intervals: number; belowMinSpeedKm: number; whPerKm: number | null };
@@ -47,7 +51,18 @@ export function speedEfficiencyInput(query: Record<string, string | undefined>):
   return { from, to };
 }
 
-const whPerKm = (kwh: number, km: number) => km >= minBandKm ? kwh * 1000 / km : null;
+/** Shifts a validated `…SS.ffffffZ` instant by whole days, keeping its microseconds. */
+export function shiftDays(at: string, days: number): string {
+  const ms = new Date(at.slice(0, 23) + 'Z').getTime() + days * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 23) + at.slice(23, 26) + 'Z';
+}
+
+/** PostgreSQL timestamps have no year 0; earlier instants are refused, not a 503. */
+const supported = (at: string) => /^\d{4}/.test(at) && at.slice(0, 4) >= '0001';
+
+/** Below `minBandKm` no Wh/km is stated. The tolerance (1 µm) keeps a float
+ * sum such as 180 one-second intervals at 20 km/h (0.9999999999999974) at 1 km. */
+const whPerKm = (kwh: number, km: number) => km >= minBandKm - 1e-9 ? kwh * 1000 / km : null;
 
 /** Shapes the per-band sums the query returns: bands in speed order, only
  * those with recorded distance (an empty band is absent, never zero). */
@@ -64,32 +79,53 @@ export function shapeBands(rows: Row[]): { bands: SpeedBand[]; total: Row | unde
 }
 
 export class SpeedEfficiencyHistory {
+  private running = false;
   constructor(private sql: DB, private clock: () => Date = () => new Date()) {}
 
   async read(id: number, input: SpeedEfficiencyInput): Promise<SpeedEfficiency> {
-    const now = this.clock(), to = input.to ?? now.toISOString();
+    const now = this.clock(), to = input.to ?? timestamp(now.toISOString())!;
     if (input.from && !input.to && +new Date(input.from) >= +now) throw invalid('from must precede to');
-    const from = input.from ?? new Date(+new Date(to) - defaultDays * 86_400_000).toISOString();
-    // positions.date is UTC without a zone. lag() runs over every row of the
-    // drive in the window before any null filter, so a sample missing speed
-    // or power breaks the chain on both sides instead of being bridged.
+    const from = input.from ?? shiftDays(to, -defaultDays);
+    if (!supported(from) || !supported(to)) throw invalid('Dates must be in year 0001 or later');
+    if (this.running) throw new ApiError(429, 'busy', 'An efficiency-by-speed request is already running; retry shortly');
+    this.running = true;
+    try { return await this.query(id, from, to); } finally { this.running = false; }
+  }
+
+  private async query(id: number, from: string, to: string): Promise<SpeedEfficiency> {
+    // positions.date is UTC without a zone; the bounds are the validated
+    // microsecond strings, and the response repeats them unchanged.
+    // `points` collapses rows sharing one drive and timestamp: values that
+    // agree become one sample, a disagreement (or no value) leaves that field
+    // null, so the result never depends on insertion order. lag() then runs
+    // over every point of the drive before any null filter, so a sample
+    // missing or contradicting speed or power breaks the chain on both sides
+    // instead of being bridged.
     // Band index: 0 is [minSpeedKph, minSpeedKph+bandKph); the top band is open.
     // GROUPING SETS adds one totals row (band NULL) whose distinct drive count
     // is exact, not a sum of per-band counts.
     const top = (topBandKph - minSpeedKph) / bandKph;
-    const rows = await this.sql`WITH samples AS (
-        SELECT drive_id, date, speed, power,
-          lag(date) OVER w AS prev_date, lag(speed) OVER w AS prev_speed, lag(power) OVER w AS prev_power
+    const rows = await this.sql`WITH points AS (
+        SELECT drive_id, date,
+          CASE WHEN min(speed) = max(speed) THEN min(speed) END AS speed,
+          CASE WHEN min(power) = max(power) THEN min(power) END AS power
         FROM public.positions
         WHERE car_id = ${id} AND drive_id IS NOT NULL AND date >= ${from}::timestamp AND date < ${to}::timestamp
-        WINDOW w AS (PARTITION BY drive_id ORDER BY date, id)
+        GROUP BY drive_id, date
+      ), samples AS (
+        SELECT drive_id, date, speed, power,
+          lag(date) OVER w AS prev_date, lag(speed) OVER w AS prev_speed, lag(power) OVER w AS prev_power
+        FROM points
+        WINDOW w AS (PARTITION BY drive_id ORDER BY date)
       ), intervals AS (
         SELECT drive_id, extract(epoch FROM date - prev_date)::float8 AS dt,
           (speed + prev_speed) / 2.0::float8 AS kph, (power + prev_power) / 2.0::float8 AS kw
         FROM samples
         WHERE prev_date IS NOT NULL AND speed IS NOT NULL AND prev_speed IS NOT NULL AND power IS NOT NULL AND prev_power IS NOT NULL
           AND speed BETWEEN 0 AND ${plausible.maxSpeedKph} AND prev_speed BETWEEN 0 AND ${plausible.maxSpeedKph}
-          AND abs(power) <= ${plausible.maxAbsPowerKw} AND abs(prev_power) <= ${plausible.maxAbsPowerKw}
+          -- BETWEEN, not abs(): power is smallint and abs(-32768) overflows.
+          AND power BETWEEN ${-plausible.maxAbsPowerKw} AND ${plausible.maxAbsPowerKw}
+          AND prev_power BETWEEN ${-plausible.maxAbsPowerKw} AND ${plausible.maxAbsPowerKw}
       ), banded AS (
         SELECT drive_id, dt, kph, kw,
           CASE WHEN kph < ${minSpeedKph} THEN -1 ELSE least(floor((kph - ${minSpeedKph}) / ${bandKph})::integer, ${top}) END AS band
@@ -103,7 +139,7 @@ export class SpeedEfficiencyHistory {
     const { bands, total } = shapeBands(rows);
     const km = Number(total?.km ?? 0), kwh = Number(total?.kwh ?? 0);
     return {
-      vehicleId: id, source: 'teslamate', from: new Date(from), to: new Date(to),
+      vehicleId: id, source: 'teslamate', from, to,
       bandKph, minSpeedKph, maxGapSeconds, minBandKm, bands,
       coverage: { drives: Number(total?.drives ?? 0), distanceKm: km, minutes: Number(total?.seconds ?? 0) / 60,
         intervals: Number(total?.n ?? 0), belowMinSpeedKm: Number(total?.slow_km ?? 0), whPerKm: whPerKm(kwh, km) },

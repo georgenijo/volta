@@ -7,6 +7,7 @@ import { ChargingHistory } from './history';
 import { DriveDetail } from './drive-detail';
 import { Dem } from './elevation';
 import { Telemetry } from './telemetry';
+import { SpeedEfficiencyHistory } from './speed-efficiency';
 import { TeslaLink, commanderURL } from './tesla';
 import { integer } from './validation';
 const telemetryDb = connect(requiredEnv('TESLAMATE_DATABASE_URL'), true);
@@ -22,9 +23,12 @@ const fleetEnabled = process.env.FLEET_TELEMETRY_ENABLED === 'true';
 const vehicleId = process.env.VOLTA_VEHICLE_ID ? integer(process.env.VOLTA_VEHICLE_ID, 'VOLTA_VEHICLE_ID', 1, 2097151) : null;
 const log = (entry: object) => console.log(JSON.stringify(entry));
 if (process.env.FLEET_TELEMETRY_ENABLED && !['true','false'].includes(process.env.FLEET_TELEMETRY_ENABLED)) throw new Error('FLEET_TELEMETRY_ENABLED must be true or false');
+// Efficiency by speed stays off (501) unless enabled: it reads every drive sample in its window.
+if (process.env.SPEED_EFFICIENCY_ENABLED && !['true','false'].includes(process.env.SPEED_EFFICIENCY_ENABLED)) throw new Error('SPEED_EFFICIENCY_ENABLED must be true or false');
+const speedEfficiency = process.env.SPEED_EFFICIENCY_ENABLED === 'true' ? new SpeedEfficiencyHistory(telemetryDb) : null;
 // Sign in with Apple stays disabled (501) unless the app's bundle ID is configured.
 const apple = process.env.APPLE_BUNDLE_ID ? new AppleVerifier(process.env.APPLE_BUNDLE_ID) : null;
-const app = createApp(new Auth(authDb, apple), new Telemetry(telemetryDb, currency, undefined, fleetEnabled, log, vehicleId), log, tesla, new ChargingHistory(authDb, telemetryDb, tesla), new ServiceLog(authDb), new DriveDetail(telemetryDb, Dem.fromEnv(), log));
+const app = createApp(new Auth(authDb, apple), new Telemetry(telemetryDb, currency, undefined, fleetEnabled, log, vehicleId), log, tesla, new ChargingHistory(authDb, telemetryDb, tesla), new ServiceLog(authDb), new DriveDetail(telemetryDb, Dem.fromEnv(), log), speedEfficiency);
 // A rebuilt TeslaMate can renumber cars; say so rather than serve an empty list silently.
 if (vehicleId !== null) telemetryDb`SELECT 1 FROM public.cars WHERE id=${vehicleId}`
   .then(rows => { if (!rows.length) log({ level: 'warn', event: 'vehicle_filter_unknown', message: 'VOLTA_VEHICLE_ID is not a TeslaMate car; /v1/vehicles is empty' }); })

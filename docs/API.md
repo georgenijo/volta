@@ -673,44 +673,54 @@ session that holds it, so a client can open it with `/v1/drives/{id}` or
 
 ## Efficiency by speed
 
-`GET /v1/vehicles/{id}/speed-efficiency` requires device pairing and validates
-the TeslaMate vehicle ID (another or unscoped car is 404). It runs one
+`GET /v1/vehicles/{id}/speed-efficiency` is **off by default**: unless the
+server runs with `SPEED_EFFICIENCY_ENABLED=true` it answers
+`501 speed_efficiency_unavailable`. It requires device pairing and validates
+the TeslaMate vehicle ID first (another or unscoped car is 404). It runs one
 read-only SELECT over TeslaMate `positions.speed` and `positions.power` for
 the car's drives; it writes nothing and calls no Tesla or third-party service.
+That SELECT reads and sorts every drive sample in the window, so the server
+runs one at a time: a request made while one is running gets
+`429 busy` and may retry shortly.
 
-Query: optional `from` and `to` (ISO 8601 UTC instants, `from` inclusive, `to`
-exclusive). `to` defaults to now and `from` to 365 days before `to`; `from`
-must precede `to` or, without one, now. Bad values are 400.
+Query: optional `from` and `to` (ISO 8601 UTC instants with up to six
+fractional digits, `from` inclusive, `to` exclusive). `to` defaults to now and
+`from` to 365 days before `to`; `from` must precede `to` or, without one, now,
+and both must be in year 0001 or later. Bad values are 400. The response
+repeats the effective bounds exactly, to the microsecond.
 
 ```json
 {
   "vehicleId": 1, "source": "teslamate",
-  "from": "2025-11-30T20:00:00.000Z", "to": "2026-11-30T20:00:00.000Z",
+  "from": "2025-11-30T20:00:00.000000Z", "to": "2026-11-30T20:00:00.000000Z",
   "bandKph": 10, "minSpeedKph": 10, "maxGapSeconds": 120, "minBandKm": 1,
   "bands": [
     { "minKph": 60, "maxKph": 70, "distanceKm": 812.4, "energyKwh": 121.9,
-      "whPerKm": 150.0, "minutes": 751.2, "intervals": 9120, "drives": 214 },
-    { "minKph": 160, "maxKph": null, "distanceKm": 0.4, "energyKwh": 0.2,
-      "whPerKm": null, "minutes": 0.2, "intervals": 2, "drives": 1 }
+      "whPerKm": 150.05, "minutes": 749.9, "intervals": 9120, "drives": 214 },
+    { "minKph": 160, "maxKph": null, "distanceKm": 0.4, "energyKwh": 0.12,
+      "whPerKm": null, "minutes": 0.15, "intervals": 2, "drives": 1 }
   ],
-  "coverage": { "drives": 388, "distanceKm": 6120.5, "minutes": 5402.0,
-    "intervals": 71204, "belowMinSpeedKm": 96.3, "whPerKm": 161.2 }
+  "coverage": { "drives": 214, "distanceKm": 812.8, "minutes": 750.05,
+    "intervals": 9122, "belowMinSpeedKm": 12.3, "whPerKm": 150.12 }
 }
 ```
 
-- Each pair of consecutive recorded positions of one drive is an interval.
-  Its speed and power are the means of its two ends; its distance is that
-  speed times its duration and its energy that power times its duration, so
-  a band's `whPerKm` is energy over distance, weighted by distance.
+- Rows of one drive that share a timestamp are one sample: equal values
+  collapse, and a value that disagrees between them is treated as not
+  recorded, so the result never depends on row order.
+- Each pair of consecutive samples of one drive is an interval. Its speed and
+  power are the means of its two ends; its distance is that speed times its
+  duration and its energy that power times its duration, so a band's
+  `whPerKm` is energy over distance, weighted by distance.
 - An interval counts only when both ends recorded speed and power and it lasts
   more than 0 and at most `maxGapSeconds`. Longer intervals are recording gaps
   and a sample missing either value breaks the intervals on both sides; nothing
-  is bridged or interpolated. Speeds above 300 km/h and power beyond ±1000 kW
-  are treated as faults and dropped.
-- `power` is the battery's as TeslaMate records it: driving plus climate and
-  other loads, with regeneration negative. A band's figure is therefore what
-  the car used at that speed in the recorded conditions, not a drivetrain
-  model, and it mixes weather, elevation and load.
+  is bridged or interpolated. Speeds outside 0–300 km/h and power beyond
+  ±1000 kW are treated as faults and break their intervals the same way.
+- `energyKwh` is an estimate integrated from the `power` TeslaMate records for
+  the car (negative while regenerating), not a metered figure. Which loads
+  that reading includes is up to the vehicle; it is not a drivetrain model,
+  and a band mixes whatever weather, elevation and load it was driven in.
 - Bands are `bandKph` wide from `minSpeedKph`; the band from 160 km/h is open
   (`maxKph: null`). Intervals slower than `minSpeedKph` (stop-and-go, parking)
   are not banded; their distance is `coverage.belowMinSpeedKm`.

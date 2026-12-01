@@ -11,13 +11,14 @@ import { createApp } from '../src/app';
 import { connect } from '../src/db';
 import { Telemetry } from '../src/telemetry';
 import { telemetryDriveId } from '../src/fleet-drives';
+import { SpeedEfficiencyHistory } from '../src/speed-efficiency';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url || new URL(url).pathname !== '/volta_test' || !['127.0.0.1','localhost'].includes(new URL(url).hostname)) throw new Error('Tests require an isolated localhost database named volta_test. Run bun run test:local.');
 const owner = connect(url, false, 120000), reader = connect(process.env.TESLAMATE_DATABASE_URL!, true), authDb = connect(process.env.AUTH_DATABASE_URL!);
 const auth = new Auth(authDb), telemetry = new Telemetry(reader, 'USD');
 let logs: object[] = [], token = '';
-const app = createApp(auth, telemetry, entry => logs.push(entry), null, null, new ServiceLog(authDb));
+const app = createApp(auth, telemetry, entry => logs.push(entry), null, null, new ServiceLog(authDb), null, new SpeedEfficiencyHistory(reader));
 const request = (path: string, options: RequestInit = {}, authenticated = true) => app.request(path, { ...options, headers: { ...(authenticated ? { Authorization: `Bearer ${token}` } : {}), ...options.headers } });
 const json = async (path: string) => { const response = await request(path); const body = await response.json(); if (response.status !== 200) throw new Error(`${path}: ${response.status} ${JSON.stringify(body)}`); return body as any; };
 const pair = (code: string, name = 'Synthetic phone') => request('/v1/auth/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, deviceName: name }) }, false);
@@ -424,7 +425,7 @@ describe('metric telemetry contract', () => {
     expect(cars[0]).toEqual({ id:1, name:'Synthetic Model 3', model:'3', trim:'LR', exteriorColor:'White', vinSuffix:'000001', firmware:'2026.2', hasData:true });
   });
   test('a configured vehicle hides every other car as not found', async () => {
-    const only = createApp(auth, new Telemetry(reader, 'USD', undefined, false, () => {}, 3), () => {}, null, null, new ServiceLog(authDb));
+    const only = createApp(auth, new Telemetry(reader, 'USD', undefined, false, () => {}, 3), () => {}, null, null, new ServiceLog(authDb), null, new SpeedEfficiencyHistory(reader));
     const get = (path: string) => only.request(path, { headers: { Authorization: `Bearer ${token}` } });
     expect((await (await get('/v1/vehicles')).json() as any).map((c: any) => c.id)).toEqual([3]);
     expect((await get('/v1/vehicles/3/status')).status).toBe(200);
@@ -703,15 +704,15 @@ describe('metric telemetry contract', () => {
     const base = `(now() AT TIME ZONE 'UTC') - interval '1 day'`;
     await owner`INSERT INTO drives(id,car_id,start_date,end_date,distance,duration_min) VALUES(30,1,(now() AT TIME ZONE 'UTC')-interval '1 day',(now() AT TIME ZONE 'UTC')-interval '1 day'+interval '20 minutes',12,20)`;
     await owner.unsafe(`INSERT INTO positions(id,car_id,drive_id,date,latitude,longitude,speed,power)
-      SELECT 1000+n,1,30,${base}+n*interval '10 seconds',40,-74,60,12 FROM generate_series(0,59) n`);
+      SELECT 1000+n,1,30,${base}+n*interval '10 seconds',37.77,-122.42,60,12 FROM generate_series(0,59) n`);
     await owner.unsafe(`INSERT INTO positions(id,car_id,drive_id,date,latitude,longitude,speed,power) VALUES
-      (1100,1,30,${base}+interval '790 seconds',40,-74,6,3), (1101,1,30,${base}+interval '800 seconds',40,-74,4,3),
-      (1102,1,30,${base}+interval '810 seconds',40,-74,80,NULL), (1103,1,30,${base}+interval '820 seconds',40,-74,80,20),
-      (1104,1,30,${base}+interval '830 seconds',40,-74,170,60), (1105,1,30,${base}+interval '840 seconds',40,-74,170,60)`);
+      (1100,1,30,${base}+interval '790 seconds',37.77,-122.42,6,3), (1101,1,30,${base}+interval '800 seconds',37.77,-122.42,4,3),
+      (1102,1,30,${base}+interval '810 seconds',37.77,-122.42,80,NULL), (1103,1,30,${base}+interval '820 seconds',37.77,-122.42,80,20),
+      (1104,1,30,${base}+interval '830 seconds',37.77,-122.42,170,60), (1105,1,30,${base}+interval '840 seconds',37.77,-122.42,170,60)`);
     // Another car's drive at the same speed must not leak in.
     await owner`INSERT INTO drives(id,car_id,start_date,end_date) VALUES(31,3,(now() AT TIME ZONE 'UTC')-interval '1 day',(now() AT TIME ZONE 'UTC')-interval '1 day'+interval '5 minutes')`;
     await owner.unsafe(`INSERT INTO positions(id,car_id,drive_id,date,latitude,longitude,speed,power)
-      SELECT 1200+n,3,31,${base}+n*interval '10 seconds',40,-74,60,40 FROM generate_series(0,29) n`);
+      SELECT 1200+n,3,31,${base}+n*interval '10 seconds',37.77,-122.42,60,40 FROM generate_series(0,29) n`);
     const r = await json('/v1/vehicles/1/speed-efficiency');
     expect(r).toMatchObject({ vehicleId: 1, source: 'teslamate', bandKph: 10, minSpeedKph: 10, maxGapSeconds: 120, minBandKm: 1 });
     expect(+new Date(r.to) - +new Date(r.from)).toBe(365 * 86_400_000);
@@ -728,15 +729,49 @@ describe('metric telemetry contract', () => {
     expect(r.coverage.belowMinSpeedKm).toBeCloseTo(5 * 10 / 3600);
     expect(r.coverage.distanceKm).toBeCloseTo((60 * 590 + 125 * 10 + 170 * 10) / 3600);
     expect(r.coverage.whPerKm).toBeCloseTo((12 * 590 + 40 * 10 + 60 * 10) * 1000 / (60 * 590 + 125 * 10 + 170 * 10));
+    // A faulty smallint power reading (-32768) between valid samples breaks both of its intervals instead of failing the request.
+    await owner.unsafe(`INSERT INTO positions(id,car_id,drive_id,date,latitude,longitude,speed,power) VALUES
+      (1110,1,30,${base}+interval '1100 seconds',37.77,-122.42,100,30), (1111,1,30,${base}+interval '1110 seconds',37.77,-122.42,100,-32768),
+      (1112,1,30,${base}+interval '1120 seconds',37.77,-122.42,100,30), (1113,1,30,${base}+interval '1130 seconds',37.77,-122.42,100,30),
+      (1114,1,30,${base}+interval '1140 seconds',37.77,-122.42,400,30), (1115,1,30,${base}+interval '1150 seconds',37.77,-122.42,100,30)`);
+    const faulty = await json('/v1/vehicles/1/speed-efficiency');
+    // After a gap from 840 s, only 1120->1130 s survives: the -32768 kW and 400 km/h samples each break the intervals on both sides.
+    expect(faulty.bands.find((b: any) => b.minKph === 100)).toMatchObject({ intervals: 1 }); expect(faulty.coverage.intervals).toBe(62);
+    await owner`DELETE FROM positions WHERE id BETWEEN 1110 AND 1115`;
+    // Rows sharing a drive and timestamp collapse when they agree; a contradiction voids that sample, whatever the insertion order.
+    for (const [a, b] of [[90, 50], [50, 90]]) {
+      await owner.unsafe(`INSERT INTO positions(id,car_id,drive_id,date,latitude,longitude,speed,power) VALUES
+        (1120,1,30,${base}+interval '1300 seconds',37.77,-122.42,50,10), (1121,1,30,${base}+interval '1310 seconds',37.77,-122.42,${a},10),
+        (1122,1,30,${base}+interval '1310 seconds',37.77,-122.42,${b},10), (1123,1,30,${base}+interval '1320 seconds',37.77,-122.42,50,10),
+        (1124,1,30,${base}+interval '1500 seconds',37.77,-122.42,50,10), (1125,1,30,${base}+interval '1510 seconds',37.77,-122.42,50,10),
+        (1126,1,30,${base}+interval '1510 seconds',37.77,-122.42,50,10), (1127,1,30,${base}+interval '1520 seconds',37.77,-122.42,50,10)`);
+      const dupes = await json('/v1/vehicles/1/speed-efficiency');
+      // Only the agreeing pair's two intervals (1500->1510->1520 s) count at 50 km/h.
+      expect(dupes.bands.find((b: any) => b.minKph === 50)).toMatchObject({ intervals: 2 }); expect(dupes.coverage.intervals).toBe(63);
+      await owner`DELETE FROM positions WHERE id BETWEEN 1120 AND 1127`;
+    }
+    // The bounds come back exactly as queried, to the microsecond: `to` is exclusive.
+    const edge = `${new Date(Date.now() - 86_400_000 + 590_000).toISOString().slice(0, 19)}.000501Z`;
+    await owner.unsafe(`INSERT INTO positions(id,car_id,drive_id,date,latitude,longitude,speed,power) VALUES
+      (1130,3,31,'${edge.slice(0, 19)}.000500',37.77,-122.42,60,40), (1131,3,31,'${edge.slice(0, 19)}.000501',37.77,-122.42,60,40)`);
+    const bounded = await json(`/v1/vehicles/3/speed-efficiency?to=${edge}`);
+    expect(bounded.to).toBe(edge); expect(bounded.from.slice(19)).toBe('.000501Z');
+    // The sample at .000501 is outside; one microsecond later it closes a 1 µs interval with the one at .000500.
+    expect(bounded.coverage.intervals).toBe(29);
+    expect((await json(`/v1/vehicles/3/speed-efficiency?to=${edge.slice(0, 19)}.000502Z`)).coverage.intervals).toBe(30);
+    await owner`DELETE FROM positions WHERE id IN (1130,1131)`;
     // A window that ends before the drive, or an empty car, has no bands and states no efficiency.
     const before = await json(`/v1/vehicles/1/speed-efficiency?to=${new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 19)}Z`);
     expect(before.bands).toEqual([]); expect(before.coverage).toEqual({ drives: 0, distanceKm: 0, minutes: 0, intervals: 0, belowMinSpeedKm: 0, whPerKm: null });
     expect((await json('/v1/vehicles/2/speed-efficiency')).bands).toEqual([]);
     const other = (await json('/v1/vehicles/3/speed-efficiency')).bands; expect(other).toHaveLength(1);
     expect(other[0]).toMatchObject({ minKph: 60, intervals: 29 }); expect(other[0].whPerKm).toBeCloseTo(40 / 60 * 1000);
-    for (const query of ['from=yesterday', 'from=2026-02-01T00:00:00Z&to=2026-01-01T00:00:00Z', `from=${new Date(Date.now() + 86_400_000).toISOString().slice(0, 19)}Z`])
+    for (const query of ['from=yesterday', 'from=0000-01-01T00:00:00Z', 'to=0001-01-01T00:00:00Z', 'from=2026-02-01T00:00:00Z&to=2026-01-01T00:00:00Z', `from=${new Date(Date.now() + 86_400_000).toISOString().slice(0, 19)}Z`])
       expect((await request(`/v1/vehicles/1/speed-efficiency?${query}`)).status).toBe(400);
     expect((await request('/v1/vehicles/99/speed-efficiency')).status).toBe(404);
+    // Off by default: without SPEED_EFFICIENCY_ENABLED the server has no instance and answers 501.
+    const off = await createApp(auth, telemetry, () => {}).request('/v1/vehicles/1/speed-efficiency', { headers: { Authorization: `Bearer ${token}` } });
+    expect(off.status).toBe(501); expect((await off.json() as any).error.code).toBe('speed_efficiency_unavailable');
   });
   test('unknown measurements cannot silently turn aggregate energy into a partial total', async () => {
     await owner`UPDATE drives SET end_rated_range_km = NULL WHERE id = 1`;

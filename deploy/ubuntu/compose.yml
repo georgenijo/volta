@@ -18,6 +18,9 @@ services:
       # Serve only this TeslaMate car id (cars.id); other cars answer 404.
       # Set VOLTA_VEHICLE_ID to an empty value to serve every car.
       VOLTA_VEHICLE_ID: ${VOLTA_VEHICLE_ID-2}
+      # GET /v1/vehicles/{id}/speed-efficiency reads every drive sample in its
+      # window; it answers 501 unless this is true.
+      SPEED_EFFICIENCY_ENABLED: ${SPEED_EFFICIENCY_ENABLED:-false}
     volumes:
       - ${ELEVATION_DEM_PATH:-/opt/volta-elevation}:/elevation:ro
     ports:

@@ -9,11 +9,12 @@ import { commandName, commandParams, idempotencyKey } from './commands';
 import type { ChargingHistory } from './history';
 import type { DriveDetail } from './drive-detail';
 import { tireInput } from './tires';
-import { speedEfficiencyInput } from './speed-efficiency';
+import { speedEfficiencyInput, type SpeedEfficiencyHistory } from './speed-efficiency';
 import { choice, driveId, integer, listInput, page, timeZone } from './validation';
 
 type Device = Awaited<ReturnType<Auth['authenticate']>>;
-export function createApp(auth: Auth, telemetry: Telemetry, log: (entry: object) => void = entry => console.log(JSON.stringify(entry)), tesla: TeslaLink | null = null, history: ChargingHistory | null = null, service: ServiceLog | null = null, driveDetail: DriveDetail | null = null) {
+export function createApp(auth: Auth, telemetry: Telemetry, log: (entry: object) => void = entry => console.log(JSON.stringify(entry)), tesla: TeslaLink | null = null, history: ChargingHistory | null = null, service: ServiceLog | null = null, driveDetail: DriveDetail | null = null,
+  speedEfficiency: SpeedEfficiencyHistory | null = null) {
   const app = new Hono<{ Variables: { device: Device } }>();
   app.use('*', async (c, next) => {
     const started = performance.now();
@@ -71,7 +72,12 @@ export function createApp(auth: Auth, telemetry: Telemetry, log: (entry: object)
   app.get('/v1/vehicles/:id/mileage', async c => { const id = integer(c.req.param('id'), 'id'); await telemetry.vehicle(id); return c.json(await telemetry.mileage(id, choice(c.req.query('bucket'), ['day','week','month'], 'month'))); });
   app.get('/v1/vehicles/:id/records', async c => { const id = integer(c.req.param('id'), 'id'); await telemetry.vehicle(id); return c.json(await telemetry.records(id, timeZone(c.req.query('tz')))); });
   app.get('/v1/vehicles/:id/firmware', async c => { const id = integer(c.req.param('id'), 'id'); await telemetry.vehicle(id); return c.json(await telemetry.firmware(id)); });
-  app.get('/v1/vehicles/:id/speed-efficiency', async c => c.json(await telemetry.speedEfficiency(integer(c.req.param('id'), 'id'), speedEfficiencyInput(c.req.query()))));
+  // Off unless SPEED_EFFICIENCY_ENABLED=true (index.ts): it scans every drive sample in its window.
+  app.get('/v1/vehicles/:id/speed-efficiency', async c => {
+    const id = integer(c.req.param('id'), 'id'), input = speedEfficiencyInput(c.req.query()); await telemetry.vehicle(id);
+    if (!speedEfficiency) throw new ApiError(501, 'speed_efficiency_unavailable', 'Efficiency by speed is not enabled on this server');
+    return c.json(await speedEfficiency.read(id, input));
+  });
   app.get('/v1/vehicles/:id/tires', async c => c.json(await telemetry.tires(integer(c.req.param('id'), 'id'), tireInput(c.req.query()))));
   app.get('/v1/vehicles/:id/places', async c => { await telemetry.vehicle(integer(c.req.param('id'), 'id')); return c.json(await telemetry.places()); });
   const services = () => { if (!service) throw new ApiError(503, 'service_unavailable', 'Service storage is unavailable'); return service; };
