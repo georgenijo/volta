@@ -190,7 +190,7 @@ so no D row is `native-verified` or `source-verified`.
 |---|---|---|---|---|---|
 | S1 | Distance, energy, efficiency, charging cost charts by period (04) | implemented | `Features/Analytics/StatsView.swift`, `AnalyticsMath.swift` | Depends on summaries from TeslaMate. | None. |
 | S2 | Efficiency versus outside temperature (04) | implemented | `Features/Analytics/BatteryClimateView.swift` | Needs `outsideTempAvgC` per drive; sparse buckets are shown as is. | None. |
-| S3 | Efficiency versus speed comparison (04) | not-started | none | Data derivable from drive paths (`speedKph`, `powerKw`); no UI or aggregate endpoint. | Add an aggregate once D3 sample normalization lands. |
+| S3 | Efficiency versus speed comparison (04) | in-progress (server endpoint; no app screen) | `GET /v1/vehicles/{id}/speed-efficiency`, `server/src/speed-efficiency.ts`; API.md "Efficiency by speed" | Wh/km in 10 km/h bands from consecutive TeslaMate drive positions with speed and power, ≤120 s apart; gaps are never bridged and thin bands state no figure. Battery power includes climate and other loads. TeslaMate positions only; Fleet Telemetry samples are not read. No iOS screen yet. | Add a Stats chart beside Battery Climate (S2) and the personal records. |
 | S4 | Activity breakdown (driving/charging/idle/asleep share) (04) | implemented (partial) | 48h `timeline()` strip and Today/7D/30D totals | No longer-range time-in-state chart. | Optional. |
 
 ### Battery, climate, tires (areas 05, 09, 01)

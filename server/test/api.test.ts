@@ -36,7 +36,7 @@ describe('pairing and authorization', () => {
     expect((await r.json() as any).teslamate.reachable).toBe(true);
   });
   test('all contracted private endpoints require a token', async () => {
-    for (const path of ['/v1/me','/v1/vehicles','/v1/vehicles/1/status','/v1/vehicles/1/summary','/v1/vehicles/1/timeline','/v1/vehicles/1/drives','/v1/drives/1','/v1/vehicles/1/charges','/v1/charges/1','/v1/vehicles/1/idles','/v1/vehicles/1/battery','/v1/vehicles/1/mileage','/v1/vehicles/1/records','/v1/vehicles/1/firmware','/v1/vehicles/1/places']) {
+    for (const path of ['/v1/me','/v1/vehicles','/v1/vehicles/1/status','/v1/vehicles/1/summary','/v1/vehicles/1/timeline','/v1/vehicles/1/drives','/v1/drives/1','/v1/vehicles/1/charges','/v1/charges/1','/v1/vehicles/1/idles','/v1/vehicles/1/battery','/v1/vehicles/1/mileage','/v1/vehicles/1/records','/v1/vehicles/1/speed-efficiency','/v1/vehicles/1/firmware','/v1/vehicles/1/places']) {
       const r = await request(path, {}, false); expect(r.status).toBe(401); expect((await r.json() as any).error.code).toBe('unauthorized');
     }
     expect((await request('/v1/vehicles/1/commands/wake', { method: 'POST' }, false)).status).toBe(401);
@@ -429,9 +429,10 @@ describe('metric telemetry contract', () => {
     expect((await (await get('/v1/vehicles')).json() as any).map((c: any) => c.id)).toEqual([3]);
     expect((await get('/v1/vehicles/3/status')).status).toBe(200);
     expect((await get('/v1/vehicles/3/records')).status).toBe(200);
+    expect((await get('/v1/vehicles/3/speed-efficiency')).status).toBe(200);
     expect((await get('/v1/charges/2')).status).toBe(200);
     const hidden = ['/v1/vehicles/1/status','/v1/vehicles/1/summary','/v1/vehicles/1/timeline','/v1/vehicles/1/drives','/v1/vehicles/1/charges',
-      '/v1/vehicles/1/idles','/v1/vehicles/1/battery','/v1/vehicles/1/mileage','/v1/vehicles/1/records','/v1/vehicles/1/firmware','/v1/vehicles/1/places','/v1/vehicles/1/service',
+      '/v1/vehicles/1/idles','/v1/vehicles/1/battery','/v1/vehicles/1/mileage','/v1/vehicles/1/records','/v1/vehicles/1/speed-efficiency','/v1/vehicles/1/firmware','/v1/vehicles/1/places','/v1/vehicles/1/service',
       '/v1/vehicles/1/charger-locations','/v1/vehicles/1/commands','/v1/vehicles/1/tesla-charging-sessions','/v1/drives/1','/v1/charges/1',
       `/v1/drives/${telemetryDriveId(1, new Date())}`,`/v1/charges/${telemetryDriveId(1, new Date())}`];
     for (const path of hidden) {
@@ -696,6 +697,47 @@ describe('metric telemetry contract', () => {
     expect((await request('/v1/vehicles/1/records?tz=%2B05:00')).status).toBe(400);
     expect((await request('/v1/vehicles/99/records')).status).toBe(404);
   });
+  test('speed efficiency bands recorded drive intervals by speed without bridging gaps', async () => {
+    // Synthetic drive 30, one day ago: 60 samples 10 s apart at 60 km/h and 12 kW (590 s, 9.83 km, 1.97 kWh),
+    // then a 200 s recording gap, two slow samples, a sample without power, and two at 170 km/h.
+    const base = `(now() AT TIME ZONE 'UTC') - interval '1 day'`;
+    await owner`INSERT INTO drives(id,car_id,start_date,end_date,distance,duration_min) VALUES(30,1,(now() AT TIME ZONE 'UTC')-interval '1 day',(now() AT TIME ZONE 'UTC')-interval '1 day'+interval '20 minutes',12,20)`;
+    await owner.unsafe(`INSERT INTO positions(id,car_id,drive_id,date,latitude,longitude,speed,power)
+      SELECT 1000+n,1,30,${base}+n*interval '10 seconds',40,-74,60,12 FROM generate_series(0,59) n`);
+    await owner.unsafe(`INSERT INTO positions(id,car_id,drive_id,date,latitude,longitude,speed,power) VALUES
+      (1100,1,30,${base}+interval '790 seconds',40,-74,6,3), (1101,1,30,${base}+interval '800 seconds',40,-74,4,3),
+      (1102,1,30,${base}+interval '810 seconds',40,-74,80,NULL), (1103,1,30,${base}+interval '820 seconds',40,-74,80,20),
+      (1104,1,30,${base}+interval '830 seconds',40,-74,170,60), (1105,1,30,${base}+interval '840 seconds',40,-74,170,60)`);
+    // Another car's drive at the same speed must not leak in.
+    await owner`INSERT INTO drives(id,car_id,start_date,end_date) VALUES(31,3,(now() AT TIME ZONE 'UTC')-interval '1 day',(now() AT TIME ZONE 'UTC')-interval '1 day'+interval '5 minutes')`;
+    await owner.unsafe(`INSERT INTO positions(id,car_id,drive_id,date,latitude,longitude,speed,power)
+      SELECT 1200+n,3,31,${base}+n*interval '10 seconds',40,-74,60,40 FROM generate_series(0,29) n`);
+    const r = await json('/v1/vehicles/1/speed-efficiency');
+    expect(r).toMatchObject({ vehicleId: 1, source: 'teslamate', bandKph: 10, minSpeedKph: 10, maxGapSeconds: 120, minBandKm: 1 });
+    expect(+new Date(r.to) - +new Date(r.from)).toBe(365 * 86_400_000);
+    // The fixture drives' samples are 30 minutes apart: gaps, so they add nothing.
+    expect(r.bands.map((b: any) => [b.minKph, b.maxKph])).toEqual([[60, 70], [120, 130], [160, null]]);
+    const [cruise, mixed, fast] = r.bands;
+    expect(cruise.intervals).toBe(59); expect(cruise.drives).toBe(1); expect(cruise.minutes).toBeCloseTo(590 / 60);
+    expect(cruise.distanceKm).toBeCloseTo(60 * 590 / 3600); expect(cruise.energyKwh).toBeCloseTo(12 * 590 / 3600); expect(cruise.whPerKm).toBeCloseTo(200);
+    // The missing power reading breaks both of its intervals; 80->170 km/h is one interval at a mean 125 km/h and 40 kW.
+    expect(mixed).toMatchObject({ intervals: 1, whPerKm: null }); expect(mixed.distanceKm).toBeCloseTo(125 * 10 / 3600); expect(mixed.energyKwh).toBeCloseTo(40 * 10 / 3600);
+    // Under a kilometre: distance and energy are reported, Wh/km is not stated.
+    expect(fast).toMatchObject({ intervals: 1, whPerKm: null }); expect(fast.distanceKm).toBeCloseTo(170 * 10 / 3600);
+    expect(r.coverage.intervals).toBe(61); expect(r.coverage.drives).toBe(1);
+    expect(r.coverage.belowMinSpeedKm).toBeCloseTo(5 * 10 / 3600);
+    expect(r.coverage.distanceKm).toBeCloseTo((60 * 590 + 125 * 10 + 170 * 10) / 3600);
+    expect(r.coverage.whPerKm).toBeCloseTo((12 * 590 + 40 * 10 + 60 * 10) * 1000 / (60 * 590 + 125 * 10 + 170 * 10));
+    // A window that ends before the drive, or an empty car, has no bands and states no efficiency.
+    const before = await json(`/v1/vehicles/1/speed-efficiency?to=${new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 19)}Z`);
+    expect(before.bands).toEqual([]); expect(before.coverage).toEqual({ drives: 0, distanceKm: 0, minutes: 0, intervals: 0, belowMinSpeedKm: 0, whPerKm: null });
+    expect((await json('/v1/vehicles/2/speed-efficiency')).bands).toEqual([]);
+    const other = (await json('/v1/vehicles/3/speed-efficiency')).bands; expect(other).toHaveLength(1);
+    expect(other[0]).toMatchObject({ minKph: 60, intervals: 29 }); expect(other[0].whPerKm).toBeCloseTo(40 / 60 * 1000);
+    for (const query of ['from=yesterday', 'from=2026-02-01T00:00:00Z&to=2026-01-01T00:00:00Z', `from=${new Date(Date.now() + 86_400_000).toISOString().slice(0, 19)}Z`])
+      expect((await request(`/v1/vehicles/1/speed-efficiency?${query}`)).status).toBe(400);
+    expect((await request('/v1/vehicles/99/speed-efficiency')).status).toBe(404);
+  });
   test('unknown measurements cannot silently turn aggregate energy into a partial total', async () => {
     await owner`UPDATE drives SET end_rated_range_km = NULL WHERE id = 1`;
     await owner`UPDATE positions SET rated_battery_range_km = NULL WHERE id = 3`;
@@ -766,6 +808,13 @@ describe('metric telemetry contract', () => {
     // Each SQL statement also has the unchanged production 15-second timeout.
     console.log(JSON.stringify({ event:'scale_receipt', added:{drives:2500,positions:1722500,parkedPositions:222500,states:7500,chargingProcesses:1000,chargeSamples:100000}, milliseconds:timings }));
     expect(performance.now()-started).toBeLessThan(15000);
+    // Speed efficiency reads every drive sample in its window: give the 1.5 million scale samples speed and power, then read all of them.
+    await owner`UPDATE positions SET speed = 20 + (id % 100), power = 5 + (id % 30) WHERE drive_id > 10000`;
+    await owner`VACUUM (ANALYZE) public.positions`;
+    const speed = await timed('speedEfficiency', '/v1/vehicles/1/speed-efficiency?from=2019-01-01T00:00:00Z');
+    expect(speed.coverage.drives).toBe(2500); expect(speed.coverage.intervals).toBe(2500 * 599); expect(speed.bands).toHaveLength(10);
+    console.log(JSON.stringify({ event:'scale_receipt_speed_efficiency', milliseconds: timings.speedEfficiency }));
+    expect(timings.speedEfficiency).toBeLessThan(15000);
   }, 120000);
   test('health failure is sanitized and no-data timestamp is null', async () => {
     await owner`TRUNCATE public.charges, public.positions, public.states CASCADE`;

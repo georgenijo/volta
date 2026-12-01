@@ -138,6 +138,7 @@ the device's own token was revoked.
 | GET | `/v1/vehicles/{id}/battery` | – | `BatteryHealth` |
 | GET | `/v1/vehicles/{id}/mileage` | `bucket=day\|week\|month` | `[MileageBucket]` |
 | GET | `/v1/vehicles/{id}/records` | `tz=UTC` | `Records` (see [Personal records](#personal-records)) |
+| GET | `/v1/vehicles/{id}/speed-efficiency` | `from,to` | `SpeedEfficiency` (see [Efficiency by speed](#efficiency-by-speed)) |
 | GET | `/v1/vehicles/{id}/firmware` | – | `[FirmwareUpdate]` |
 | GET | `/v1/vehicles/{id}/places` | – | `[Place]` (TeslaMate geofences) |
 | GET | `/v1/vehicles/{id}/tires` | `from,to,tz=UTC` | `TireHistory` (see [Tyre pressure history](#tyre-pressure-history)) |
@@ -669,6 +670,57 @@ session that holds it, so a client can open it with `/v1/drives/{id}` or
   `ChargeSummary.maxPowerKw`.
 - Ties go to the earliest drive, session, day or run: the first to set a mark
   keeps it.
+
+## Efficiency by speed
+
+`GET /v1/vehicles/{id}/speed-efficiency` requires device pairing and validates
+the TeslaMate vehicle ID (another or unscoped car is 404). It runs one
+read-only SELECT over TeslaMate `positions.speed` and `positions.power` for
+the car's drives; it writes nothing and calls no Tesla or third-party service.
+
+Query: optional `from` and `to` (ISO 8601 UTC instants, `from` inclusive, `to`
+exclusive). `to` defaults to now and `from` to 365 days before `to`; `from`
+must precede `to` or, without one, now. Bad values are 400.
+
+```json
+{
+  "vehicleId": 1, "source": "teslamate",
+  "from": "2025-11-30T20:00:00.000Z", "to": "2026-11-30T20:00:00.000Z",
+  "bandKph": 10, "minSpeedKph": 10, "maxGapSeconds": 120, "minBandKm": 1,
+  "bands": [
+    { "minKph": 60, "maxKph": 70, "distanceKm": 812.4, "energyKwh": 121.9,
+      "whPerKm": 150.0, "minutes": 751.2, "intervals": 9120, "drives": 214 },
+    { "minKph": 160, "maxKph": null, "distanceKm": 0.4, "energyKwh": 0.2,
+      "whPerKm": null, "minutes": 0.2, "intervals": 2, "drives": 1 }
+  ],
+  "coverage": { "drives": 388, "distanceKm": 6120.5, "minutes": 5402.0,
+    "intervals": 71204, "belowMinSpeedKm": 96.3, "whPerKm": 161.2 }
+}
+```
+
+- Each pair of consecutive recorded positions of one drive is an interval.
+  Its speed and power are the means of its two ends; its distance is that
+  speed times its duration and its energy that power times its duration, so
+  a band's `whPerKm` is energy over distance, weighted by distance.
+- An interval counts only when both ends recorded speed and power and it lasts
+  more than 0 and at most `maxGapSeconds`. Longer intervals are recording gaps
+  and a sample missing either value breaks the intervals on both sides; nothing
+  is bridged or interpolated. Speeds above 300 km/h and power beyond ±1000 kW
+  are treated as faults and dropped.
+- `power` is the battery's as TeslaMate records it: driving plus climate and
+  other loads, with regeneration negative. A band's figure is therefore what
+  the car used at that speed in the recorded conditions, not a drivetrain
+  model, and it mixes weather, elevation and load.
+- Bands are `bandKph` wide from `minSpeedKph`; the band from 160 km/h is open
+  (`maxKph: null`). Intervals slower than `minSpeedKph` (stop-and-go, parking)
+  are not banded; their distance is `coverage.belowMinSpeedKm`.
+- A band with no counted interval is absent, never zero. A band or the total
+  with less than `minBandKm` of distance states `whPerKm: null` while still
+  reporting its sums. `coverage` totals the banded intervals; `drives` counts
+  distinct drives, not a sum of the bands.
+- Samples are assigned to the window by their own timestamps, so a drive that
+  crosses `from` or `to` contributes only its intervals inside the window.
+- `source` is `teslamate`: Fleet Telemetry sessions are not read here.
 
 ## Tyre pressure history
 
