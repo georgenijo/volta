@@ -674,9 +674,9 @@ session that holds it, so a client can open it with `/v1/drives/{id}` or
 ## Efficiency by speed
 
 `GET /v1/vehicles/{id}/speed-efficiency` is **off by default**: unless the
-server runs with `SPEED_EFFICIENCY_ENABLED=true` it answers
-`501 speed_efficiency_unavailable`. It requires device pairing and validates
-the TeslaMate vehicle ID first (another or unscoped car is 404). It runs one
+server runs with `SPEED_EFFICIENCY_ENABLED=true`, a valid request for a known
+car answers `501 speed_efficiency_unavailable`. It requires device pairing and
+validates the TeslaMate vehicle ID (another or unscoped car is 404). It runs one
 read-only SELECT over TeslaMate `positions.speed` and `positions.power` for
 the car's drives; it writes nothing and calls no Tesla or third-party service.
 That SELECT reads and sorts every drive sample in the window, so the server
