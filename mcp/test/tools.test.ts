@@ -1,0 +1,227 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { MemoryNotifier } from '../src/notify';
+import { Tools, type AuditEvent, type ToolsOptions } from '../src/tools';
+import { HttpVoltaApi } from '../src/volta';
+import { DEVICE_TOKEN, startFakeVolta } from './fake-volta';
+
+let fake: ReturnType<typeof startFakeVolta>;
+afterEach(() => fake?.stop());
+
+const NOW = Date.parse('2026-12-08T18:00:00.000Z');
+
+function setup(overrides: Partial<ToolsOptions> = {}, fakeOptions: Parameters<typeof startFakeVolta>[0] = {}) {
+  fake = startFakeVolta(fakeOptions);
+  const notifier = new MemoryNotifier();
+  const audit: AuditEvent[] = [];
+  let now = NOW;
+  const tools = new Tools({
+    api: new HttpVoltaApi(fake.url, () => DEVICE_TOKEN),
+    notifier, commandsEnabled: true, confirmation: 'out_of_band', highRisk: new Set(), shareLocation: false,
+    defaultVehicleId: null, now: () => now, audit: e => audit.push(e), ...overrides,
+  });
+  return { tools, notifier, audit, advance: (ms: number) => { now += ms; } };
+}
+const data = (r: { structuredContent?: Record<string, unknown> }) => r.structuredContent as Record<string, any>;
+
+describe('reads', () => {
+  test('status reports battery, range, charge, lock and climate without location or VIN', async () => {
+    const { tools } = setup();
+    const r = await tools.call('get_vehicle_status', {});
+    expect(r.isError).toBeUndefined();
+    const s = data(r);
+    expect(s.battery).toEqual({ percent: 72, usablePercent: 71, chargeLimitPercent: 80 });
+    expect(s.range.ratedMiles).toBe(240);
+    expect(s.charging.state).toBe('disconnected');
+    expect(s.security).toEqual({ locked: true, sentryMode: false });
+    expect(s.climate.on).toBe(false);
+    expect(s.dataAgeSeconds).toBe(300);
+    const text = r.content[0]!.text;
+    expect(text).not.toContain('37.77');
+    expect(text).not.toContain('Example Plaza');
+    expect(text).not.toContain('XP7YGCEK0SB000000');
+    expect(fake.commands).toHaveLength(0);
+  });
+
+  test('location is off by default and not even listed', async () => {
+    const { tools } = setup();
+    expect(tools.list().map(t => t.name)).not.toContain('get_vehicle_location');
+    expect(data(await tools.call('get_vehicle_location', {})).error).toBe('unknown_tool');
+  });
+
+  test('location can be opted in', async () => {
+    const { tools, audit } = setup({ shareLocation: true });
+    const r = data(await tools.call('get_vehicle_location', { vehicle_id: 1 }));
+    expect(r.location).toEqual({ latitude: 37.7793, longitude: -122.4193, placeName: 'Office', address: '1 Example Plaza, San Francisco, CA' });
+    expect(r.dataAgeSeconds).toBe(1200);
+    expect(JSON.stringify(audit)).not.toContain('37.77');
+  });
+
+  test('rejects unexpected arguments', async () => {
+    const { tools } = setup();
+    expect(data(await tools.call('get_vehicle_status', { vin: 'x' })).error).toBe('invalid_arguments');
+  });
+});
+
+describe('commands need confirmation', () => {
+  test('a command request sends nothing to the car and the code never reaches the model', async () => {
+    const { tools, notifier } = setup();
+    const r = await tools.call('lock_vehicle', {});
+    const d = data(r);
+    expect(d.status).toBe('confirmation_required');
+    expect(fake.commands).toHaveLength(0);
+    expect(notifier.sent).toHaveLength(1);
+    expect(r.content[0]!.text).not.toContain(notifier.sent[0]!.code);
+  });
+
+  test('confirming with the out-of-band code sends exactly once, keyed by the confirmation id', async () => {
+    const { tools, notifier } = setup();
+    const d = data(await tools.call('send_destination', { destination: '  1 Ferry Building,\n San Francisco ' }));
+    expect(d.summary).toBe('Send destination to the car: "1 Ferry Building, San Francisco"');
+    const ok = data(await tools.call('confirm_command', { confirmation_id: d.confirmation_id, code: notifier.sent[0]!.code }));
+    expect(ok.status).toBe('sent');
+    expect(fake.commands).toEqual([{ vehicleId: 1, name: 'share_destination', params: { destination: '1 Ferry Building, San Francisco' }, key: d.confirmation_id }]);
+    // A repeated confirm replays the stored result and sends nothing new.
+    const again = data(await tools.call('confirm_command', { confirmation_id: d.confirmation_id, code: notifier.sent[0]!.code }));
+    expect(again.status).toBe('sent');
+    expect(fake.commands).toHaveLength(1);
+  });
+
+  test('a missing or wrong code is refused, and three wrong codes discard the command', async () => {
+    const { tools, notifier } = setup();
+    const id = data(await tools.call('start_climate', {})).confirmation_id;
+    const wrong = notifier.sent[0]!.code === '000000' ? '111111' : '000000';
+    expect(data(await tools.call('confirm_command', { confirmation_id: id })).error).toBe('wrong_code');
+    expect(data(await tools.call('confirm_command', { confirmation_id: id, code: wrong })).error).toBe('wrong_code');
+    expect(data(await tools.call('confirm_command', { confirmation_id: id, code: wrong })).error).toBe('too_many_attempts');
+    expect(data(await tools.call('confirm_command', { confirmation_id: id, code: notifier.sent[0]!.code })).error).toBe('unknown_or_expired');
+    expect(fake.commands).toHaveLength(0);
+  });
+
+  test('confirmations expire after two minutes', async () => {
+    const { tools, notifier, advance } = setup();
+    const id = data(await tools.call('stop_climate', {})).confirmation_id;
+    advance(121_000);
+    expect(data(await tools.call('confirm_command', { confirmation_id: id, code: notifier.sent[0]!.code })).error).toBe('unknown_or_expired');
+    expect(fake.commands).toHaveLength(0);
+  });
+
+  test('chat mode confirms without a code, still in two steps', async () => {
+    const { tools, notifier } = setup({ confirmation: 'chat' });
+    const d = data(await tools.call('set_charge_limit', { percent: 90 }));
+    expect(notifier.sent).toHaveLength(0);
+    expect(fake.commands).toHaveLength(0);
+    expect(data(await tools.call('confirm_command', { confirmation_id: d.confirmation_id })).status).toBe('sent');
+    expect(fake.commands[0]).toMatchObject({ name: 'set_charge_limit', params: { percent: 90 } });
+  });
+
+  test('cancel discards a pending command', async () => {
+    const { tools } = setup({ confirmation: 'chat' });
+    const id = data(await tools.call('lock_vehicle', {})).confirmation_id;
+    expect(data(await tools.call('cancel_command', { confirmation_id: id })).status).toBe('cancelled');
+    expect(data(await tools.call('confirm_command', { confirmation_id: id })).error).toBe('unknown_or_expired');
+    expect(fake.commands).toHaveLength(0);
+  });
+
+  test('a failed notification sends nothing and leaves nothing pending', async () => {
+    const { tools, notifier } = setup();
+    notifier.fail = true;
+    expect(data(await tools.call('lock_vehicle', {})).error).toBe('notify_failed');
+    expect(fake.commands).toHaveLength(0);
+  });
+
+  test('pending commands are capped', async () => {
+    const { tools } = setup({ confirmation: 'chat' });
+    for (let i = 0; i < 5; i++) expect(data(await tools.call('lock_vehicle', {})).status).toBe('confirmation_required');
+    expect(data(await tools.call('lock_vehicle', {})).error).toBe('invalid_arguments');
+  });
+
+  test('commands sent upstream are rate limited per minute', async () => {
+    const { tools } = setup({ confirmation: 'chat', commandsPerMinute: 2 });
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push(data(await tools.call('lock_vehicle', {})).confirmation_id);
+    expect(data(await tools.call('confirm_command', { confirmation_id: ids[0] })).status).toBe('sent');
+    expect(data(await tools.call('confirm_command', { confirmation_id: ids[1] })).status).toBe('sent');
+    expect(data(await tools.call('confirm_command', { confirmation_id: ids[2] })).error).toBe('rate_limited');
+    expect(fake.commands).toHaveLength(2);
+  });
+});
+
+describe('validation', () => {
+  test.each([
+    ['send_destination', { destination: 'ab' }],
+    ['send_destination', { destination: 'x'.repeat(301) }],
+    ['send_destination', { destination: 'Main St\u0000' }],
+    ['send_destination', { destination: 42 }],
+    ['set_charge_limit', { percent: 49 }],
+    ['set_charge_limit', { percent: 80.5 }],
+    ['set_cabin_temperature', { celsius: 40 }],
+    ['lock_vehicle', { force: true }],
+    ['lock_vehicle', { vehicle_id: 0 }],
+  ])('%s rejects %j', async (tool, args) => {
+    const { tools, notifier } = setup();
+    expect(data(await tools.call(tool, args)).error).toBe('invalid_arguments');
+    expect(notifier.sent).toHaveLength(0);
+  });
+});
+
+describe('high-risk commands', () => {
+  test('unlock, trunk, frunk and remote start are off by default', async () => {
+    const { tools } = setup();
+    const names = tools.list().map(t => t.name);
+    for (const name of ['unlock_vehicle', 'open_trunk', 'open_frunk', 'remote_start']) {
+      expect(names).not.toContain(name);
+      expect(data(await tools.call(name, {})).error).toBe('unknown_tool');
+    }
+  });
+
+  test('an enabled high-risk command always needs the out-of-band code, even in chat mode', async () => {
+    const { tools, notifier } = setup({ confirmation: 'chat', highRisk: new Set(['unlock_vehicle']) });
+    const id = data(await tools.call('unlock_vehicle', {})).confirmation_id;
+    expect(notifier.sent).toHaveLength(1);
+    expect(data(await tools.call('confirm_command', { confirmation_id: id })).error).toBe('wrong_code');
+    expect(data(await tools.call('confirm_command', { confirmation_id: id, code: notifier.sent[0]!.code })).status).toBe('sent');
+    expect(fake.commands[0]!.name).toBe('unlock');
+  });
+
+  test('high-risk commands cannot be enabled without a notifier', () => {
+    expect(() => new Tools({ api: {} as never, commandsEnabled: true, notifier: null, confirmation: 'chat', highRisk: new Set(['open_trunk']), shareLocation: false, defaultVehicleId: null, now: Date.now, audit: () => {} })).toThrow();
+  });
+});
+
+describe('upstream outcomes', () => {
+  test('volta-api refusals are passed through without retrying', async () => {
+    const { tools } = setup({ confirmation: 'chat' }, { failWith: { status: 409, code: 'command_scope_required' } });
+    const id = data(await tools.call('lock_vehicle', {})).confirmation_id;
+    const r = data(await tools.call('confirm_command', { confirmation_id: id }));
+    expect(r.error).toBe('command_scope_required');
+    expect(r.status).toBe(409);
+  });
+
+  test('a transport failure after sending is reported as unknown, never resent', async () => {
+    const { tools } = setup({ confirmation: 'chat' });
+    const id = data(await tools.call('lock_vehicle', { vehicle_id: 1 })).confirmation_id;
+    fake.stop();
+    expect(data(await tools.call('confirm_command', { confirmation_id: id })).error).toBe('command_outcome_unknown');
+    expect(data(await tools.call('confirm_command', { confirmation_id: id })).error).toBe('command_outcome_unknown');
+  });
+
+  test('the audit log carries no destination text', async () => {
+    const { tools, audit } = setup({ confirmation: 'chat' });
+    const id = data(await tools.call('send_destination', { destination: '500 Example Ave, Palo Alto' })).confirmation_id;
+    await tools.call('confirm_command', { confirmation_id: id });
+    expect(audit.map(a => a.outcome)).toEqual(['requested', 'sent']);
+    expect(JSON.stringify(audit)).not.toContain('Example Ave');
+    expect(JSON.stringify(audit)).not.toContain(id);
+  });
+});
+
+describe('read-only mode', () => {
+  test('with commands off, only read tools exist and no notifier is needed', async () => {
+    const { tools } = setup({ commandsEnabled: false, notifier: null });
+    expect(tools.list().map(t => t.name)).toEqual(['list_vehicles', 'get_vehicle_status']);
+    for (const name of ['lock_vehicle', 'send_destination', 'confirm_command', 'cancel_command']) {
+      expect(data(await tools.call(name, { confirmation_id: 'x' })).error).toBe('unknown_tool');
+    }
+    expect(fake.commands).toHaveLength(0);
+  });
+});
