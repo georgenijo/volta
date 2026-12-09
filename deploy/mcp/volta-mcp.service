@@ -1,20 +1,20 @@
-# volta serve: read-only MCP for remote agents (Grok Bot), loopback only.
-# Published tailnet-only with `tailscale serve`; never Funnel. See deploy/cli/README.md.
+# volta-mcp: read-only MCP for Grok Bot, loopback only. Installed by deploy/mcp/install.sh.
+# Published tailnet-only with `tailscale serve`; never Funnel.
 [Unit]
-Description=Volta MCP for remote agents (tailnet-only)
+Description=Volta MCP for Grok Bot (tailnet-only)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=volta-cli
-Group=volta-cli
-Environment=VOLTA_HOME=/var/lib/volta-cli
-ExecStart=/usr/local/bin/volta serve
+User=volta-mcp
+Group=volta-mcp
+Environment=VOLTA_HOME=/var/lib/volta-mcp
+ExecStart=/usr/local/bin/volta-mcp serve
 Restart=on-failure
 RestartSec=5
 
-StateDirectory=volta-cli
+StateDirectory=volta-mcp
 StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=yes

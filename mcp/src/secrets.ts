@@ -82,7 +82,7 @@ export async function loadKey(home: string, envKey: string | undefined, create: 
   const path = join(home, 'key');
   try { return parseKey((await readFile(path, 'utf8')).trim()); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !create) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('No encryption key yet: run `volta pair <code>` first');
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('No encryption key yet: run `volta-mcp pair <CODE>` first');
       throw error;
     }
   }

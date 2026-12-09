@@ -44,22 +44,21 @@ describe('encrypted state', () => {
 
 describe('config', () => {
   const base = { VOLTA_API_URL: 'http://127.0.0.1:8081' };
-  test('defaults: commands off, no location, nothing risky; chat confirmation locally, codes for serve', () => {
-    const c = loadConfig(base, 'stdio');
-    expect([c.hostname, c.port, c.commandsEnabled, c.confirmation, c.shareLocation, c.highRisk.size]).toEqual(['127.0.0.1', 8860, false, 'chat', false, 0]);
-    expect(loadConfig(base, 'serve').confirmation).toBe('out_of_band');
-    expect(loadConfig({ ...base, VOLTA_CONFIRMATION: 'out_of_band' }, 'stdio').confirmation).toBe('out_of_band');
+  test('defaults: loopback, commands off, out-of-band codes if ever enabled, no location, nothing risky', () => {
+    const c = loadConfig(base);
+    expect([c.hostname, c.port, c.commandsEnabled, c.confirmation, c.shareLocation, c.highRisk.size]).toEqual(['127.0.0.1', 8860, false, 'out_of_band', false, 0]);
+    expect(loadConfig({ ...base, VOLTA_CONFIRMATION: 'chat' }).confirmation).toBe('chat');
   });
   test('refuses routable listen addresses, plain-HTTP remote APIs, bad zones and unknown high-risk names', () => {
-    expect(() => loadConfig({}, 'cli')).toThrow('VOLTA_API_URL');
-    expect(() => loadConfig({ ...base, VOLTA_MCP_LISTEN: '0.0.0.0:8860' }, 'serve')).toThrow();
-    expect(() => loadConfig({ VOLTA_API_URL: 'http://192.0.2.10:8081' }, 'cli')).toThrow();
-    expect(loadConfig({ VOLTA_API_URL: 'https://api.example.com' }, 'cli').apiUrl).toBe('https://api.example.com');
-    expect(() => loadConfig({ ...base, VOLTA_COMMANDS_ENABLED: 'true', VOLTA_ENABLE_HIGH_RISK: 'erase_user_data' }, 'serve')).toThrow();
-    expect(() => loadConfig({ ...base, VOLTA_ENABLE_HIGH_RISK: 'unlock_vehicle' }, 'serve')).toThrow();
-    expect(loadConfig({ ...base, VOLTA_COMMANDS_ENABLED: 'true', VOLTA_ENABLE_HIGH_RISK: 'unlock_vehicle' }, 'serve').highRisk).toEqual(new Set(['unlock_vehicle']));
-    expect(() => loadConfig({ ...base, VOLTA_SHARE_LOCATION: 'yes' }, 'cli')).toThrow();
-    expect(() => loadConfig({ ...base, VOLTA_TIME_ZONE: 'Mars/Olympus' }, 'cli')).toThrow();
+    expect(() => loadConfig({})).toThrow('VOLTA_API_URL');
+    expect(() => loadConfig({ ...base, VOLTA_MCP_LISTEN: '0.0.0.0:8860' })).toThrow();
+    expect(() => loadConfig({ VOLTA_API_URL: 'http://192.0.2.10:8081' })).toThrow();
+    expect(loadConfig({ VOLTA_API_URL: 'https://api.example.com' }).apiUrl).toBe('https://api.example.com');
+    expect(() => loadConfig({ ...base, VOLTA_COMMANDS_ENABLED: 'true', VOLTA_ENABLE_HIGH_RISK: 'erase_user_data' })).toThrow();
+    expect(() => loadConfig({ ...base, VOLTA_ENABLE_HIGH_RISK: 'unlock_vehicle' })).toThrow();
+    expect(loadConfig({ ...base, VOLTA_COMMANDS_ENABLED: 'true', VOLTA_ENABLE_HIGH_RISK: 'unlock_vehicle' }).highRisk).toEqual(new Set(['unlock_vehicle']));
+    expect(() => loadConfig({ ...base, VOLTA_SHARE_LOCATION: 'yes' })).toThrow();
+    expect(() => loadConfig({ ...base, VOLTA_TIME_ZONE: 'Mars/Olympus' })).toThrow();
   });
   test('config.env parsing: comments, quotes, typos refused', () => {
     expect(parseEnvFile('# c\nVOLTA_API_URL="https://api.example.com"\n\nVOLTA_VEHICLE_ID=1\n')).toEqual({ VOLTA_API_URL: 'https://api.example.com', VOLTA_VEHICLE_ID: '1' });
@@ -74,7 +73,7 @@ describe('config', () => {
   });
   test('the key file is created once with 0600 and reused', async () => {
     const home = join(await mkdtemp(join(tmpdir(), 'volta-home-')), 'h');
-    expect(loadKey(home, undefined, false)).rejects.toThrow('volta pair');
+    expect(loadKey(home, undefined, false)).rejects.toThrow('volta-mcp pair');
     const a = await loadKey(home, undefined, true);
     expect((await stat(join(home, 'key'))).mode & 0o777).toBe(0o600);
     expect((await loadKey(home, undefined, false)).equals(a)).toBe(true);

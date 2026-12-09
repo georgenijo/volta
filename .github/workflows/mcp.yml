@@ -1,17 +1,18 @@
-name: CLI
+name: MCP
 
 on:
   pull_request:
     paths:
-      - 'cli/**'
-      - '.github/workflows/cli.yml'
+      - 'mcp/**'
+      - 'deploy/mcp/**'
+      - '.github/workflows/mcp.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: cli-${{ github.event.pull_request.number || github.ref }}
+  group: mcp-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -20,7 +21,7 @@ jobs:
     timeout-minutes: 5
     defaults:
       run:
-        working-directory: cli
+        working-directory: mcp
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

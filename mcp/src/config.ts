@@ -6,8 +6,6 @@ import { join } from 'node:path';
 import { HIGH_RISK_TOOLS, type ConfirmationMode } from './commands';
 import { checkApiUrl } from './volta';
 
-export type Mode = 'cli' | 'stdio' | 'serve';
-
 export type Config = {
   home: string;
   apiUrl: string;
@@ -45,7 +43,7 @@ export function parseEnvFile(text: string): Record<string, string> {
 }
 
 export function voltaHome(env: Record<string, string | undefined>) {
-  return env.VOLTA_HOME || join(homedir(), '.config', 'volta-cli');
+  return env.VOLTA_HOME || join(homedir(), '.config', 'volta-mcp');
 }
 
 // File settings first, then the environment on top.
@@ -65,17 +63,16 @@ const flag = (v: string | undefined, name: string) => {
   throw new Error(`${name} must be true or false`);
 };
 
-export function loadConfig(s: Record<string, string | undefined>, mode: Mode): Config {
+export function loadConfig(s: Record<string, string | undefined>): Config {
   const [hostname = '', portText = ''] = (s.VOLTA_MCP_LISTEN ?? '127.0.0.1:8860').split(/:(?=\d+$)/);
   // Loopback only. `tailscale serve` (tailnet-only HTTPS) proxies to it.
   if (!['127.0.0.1', '::1', 'localhost'].includes(hostname)) throw new Error('VOLTA_MCP_LISTEN must be a loopback address');
   const port = Number(portText);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('VOLTA_MCP_LISTEN needs a port');
 
-  // The CLI asks at the terminal and an agent host asks before each tool call,
-  // so in-conversation confirmation is the default there. A remote HTTP client
-  // (Grok Bot) gets out-of-band codes by default.
-  const confirmation = (s.VOLTA_CONFIRMATION ?? (mode === 'serve' ? 'out_of_band' : 'chat')) as ConfirmationMode;
+  // Grok Bot has no approval prompt we can rely on, so commands (when ever
+  // enabled) default to out-of-band codes.
+  const confirmation = (s.VOLTA_CONFIRMATION ?? 'out_of_band') as ConfirmationMode;
   if (confirmation !== 'chat' && confirmation !== 'out_of_band') throw new Error('VOLTA_CONFIRMATION must be chat or out_of_band');
   const commandsEnabled = flag(s.VOLTA_COMMANDS_ENABLED, 'VOLTA_COMMANDS_ENABLED');
   const highRisk = new Set(list(s.VOLTA_ENABLE_HIGH_RISK));
@@ -89,7 +86,7 @@ export function loadConfig(s: Record<string, string | undefined>, mode: Mode): C
   const timeZone = s.VOLTA_TIME_ZONE || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   try { new Intl.DateTimeFormat('en-US', { timeZone }); } catch { throw new Error('VOLTA_TIME_ZONE must be an IANA time zone'); }
 
-  if (!s.VOLTA_API_URL) throw new Error('VOLTA_API_URL is not set (run `volta setup <url>`)');
+  if (!s.VOLTA_API_URL) throw new Error('VOLTA_API_URL is not set in config.env');
   return {
     home: s.VOLTA_HOME ?? voltaHome({}),
     apiUrl: checkApiUrl(s.VOLTA_API_URL),
