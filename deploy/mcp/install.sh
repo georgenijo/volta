@@ -39,48 +39,64 @@ BIN=$ROOT/usr/local/bin/volta-mcp
 HOME_DIR=$ROOT/var/lib/volta-mcp
 UNIT=$ROOT/etc/systemd/system/volta-mcp.service
 BEARER=$HOME_DIR/grok-bearer
-PORT_FILE=$HOME_DIR/serve-port   # the tailnet port this install published, for reruns and --uninstall
+# The tailnet port this install published, for reruns and --uninstall. Kept
+# outside the service user's directory so that account can't steer root.
+PORT_FILE=$ROOT/etc/volta-mcp/serve-port
 as_user() { runuser -u "$SVC_USER" -- env VOLTA_HOME="$HOME_DIR" "$BIN" "$@"; }
 
 [[ -n $ROOT || $EUID -eq 0 ]] || die 'run with sudo'
 # sudo's secure_path usually lacks ~/.bun/bin: fall back to the invoking user's bun.
 BUN=${BUN:-$(command -v bun || true)}
 if [[ -z $BUN && -n ${SUDO_USER:-} ]]; then
-  candidate="$(getent passwd "$SUDO_USER" | cut -d: -f6)/.bun/bin/bun"
+  candidate="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)/.bun/bin/bun"
   [[ -x $candidate ]] && BUN=$candidate
 fi
-[[ -n $BUN ]] || die 'bun not found: install it, or run with BUN=/path/to/bun'
-for cmd in tailscale docker systemctl curl runuser; do
+if ((UNINSTALL)); then needed=(systemctl); else needed=(tailscale docker systemctl curl runuser); fi
+for cmd in "${needed[@]}"; do
   command -v "$cmd" >/dev/null || die "missing $cmd"
 done
+((UNINSTALL)) || [[ -n $BUN ]] || die 'bun not found: install it, or run with BUN=/path/to/bun'
 
-if [[ -z $PORT ]]; then PORT=$(cat "$PORT_FILE" 2>/dev/null || echo 8862); fi
-[[ $PORT =~ ^[0-9]+$ ]] || die "bad port in $PORT_FILE"
+valid_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (($1 >= 1 && $1 <= 65535)); }
+OLD_PORT=$(cat "$PORT_FILE" 2>/dev/null || true)
+if [[ -n $OLD_PORT ]] && ! valid_port "$OLD_PORT"; then die "bad port in $PORT_FILE"; fi
+PORT=${PORT:-${OLD_PORT:-8862}}
 [[ $PORT != "$LISTEN_PORT" ]] || die "--port must differ from the loopback port $LISTEN_PORT"
 
 say 'Checking Tailscale'
-dns=$(tailscale status --json | "$BUN" -e 'const j = await Bun.stdin.json(); console.log((j.Self?.DNSName ?? "").replace(/\.$/, ""))')
-[[ $dns == *.ts.net ]] || die 'no MagicDNS name: turn on MagicDNS and HTTPS certificates for the tailnet'
+dns=$( (tailscale status --json | "$BUN" -e 'const j = await Bun.stdin.json(); console.log((j.Self?.DNSName ?? "").replace(/\.$/, ""))') 2>/dev/null || true)
+serve_json=$(tailscale serve status --json 2>/dev/null) || serve_json=FAILED
 # Is <dns>:<port> free, already ours, taken by something else, or (never) funnelled?
-serve_state=$(tailscale serve status --json 2>/dev/null | HP="$dns:$PORT" P="$PORT" TARGET="http://127.0.0.1:$LISTEN_PORT" "$BUN" -e '
-  const text = await Bun.stdin.text();
-  const j = text.trim() ? JSON.parse(text) : {};
-  const { HP, P, TARGET } = process.env;
-  if (j.AllowFunnel?.[HP]) { console.log("funnel"); process.exit(); }
-  const web = j.Web?.[HP];
-  if (web) { const hs = Object.values(web.Handlers ?? {}); console.log(hs.length && hs.every(h => h.Proxy === TARGET) ? "ours" : "taken"); process.exit(); }
-  console.log(j.TCP?.[P] ? "taken" : "free");')
+serve_state() {
+  if [[ $serve_json == FAILED || -z $dns ]]; then echo unknown; return; fi
+  printf '%s' "$serve_json" | HP="$dns:$1" P="$1" TARGET="http://127.0.0.1:$LISTEN_PORT" "$BUN" -e '
+    const text = await Bun.stdin.text();
+    const j = text.trim() ? JSON.parse(text) : {};
+    const { HP, P, TARGET } = process.env;
+    if (j.AllowFunnel?.[HP]) { console.log("funnel"); process.exit(); }
+    const web = j.Web?.[HP];
+    if (web) { const hs = Object.values(web.Handlers ?? {}); console.log(hs.length && hs.every(h => h.Proxy === TARGET) ? "ours" : "taken"); process.exit(); }
+    console.log(j.TCP?.[P] ? "taken" : "free");'
+}
 if ((UNINSTALL)); then
   say 'Removing volta-mcp (state in /var/lib/volta-mcp is kept)'
   # Only ever remove the serve route if it is the one this install made.
-  if [[ $serve_state == ours ]]; then run tailscale serve --https="$PORT" off; else echo "No volta-mcp route on port $PORT; tailscale serve left as is."; fi
+  if [[ -n $BUN && $(serve_state "$PORT") == ours ]]; then
+    run tailscale serve --https="$PORT" off || echo "Could not remove the tailscale serve route on port $PORT; remove it with: tailscale serve --https=$PORT off" >&2
+  else
+    echo "No volta-mcp route found on port $PORT; tailscale serve left as is."
+  fi
   run systemctl disable --now volta-mcp || true
   run rm -f "$UNIT" "$PORT_FILE"
+  run rmdir --ignore-fail-on-non-empty "$(dirname "$PORT_FILE")" 2>/dev/null || true
   run systemctl daemon-reload
   echo "Also revoke its volta-api device: docker exec <api container> bun run cli devices, then cli revoke <id>."
   exit 0
 fi
 
+[[ $dns == *.ts.net ]] || die 'no MagicDNS name: is Tailscale up, with MagicDNS and HTTPS certificates on for the tailnet?'
+[[ $serve_json != FAILED ]] || die 'tailscale serve status failed'
+serve_state=$(serve_state "$PORT")
 case $serve_state in
   funnel) die "$dns:$PORT is exposed with Funnel; turn that off first (tailscale funnel --https=$PORT off)" ;;
   taken) die "tailscale serve already uses port $PORT for something else; pick another with --port" ;;
@@ -156,7 +172,8 @@ done
 
 say 'Publishing on the tailnet (tailscale serve, not Funnel)'
 [[ $serve_state == ours ]] || tailscale serve --bg --https="$PORT" "http://127.0.0.1:$LISTEN_PORT" >/dev/null
-echo "$PORT" >"$PORT_FILE"
+printf '%s\n' "$PORT" >"$build/serve-port"
+install -D -m 0644 "$build/serve-port" "$PORT_FILE"
 
 say 'Verifying through the tailnet'
 url="https://$dns:$PORT/mcp"
@@ -169,6 +186,11 @@ authed=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url" -H @"$hdr" -H 'Co
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' || true)
 [[ $authed == 200 ]] || die "MCP initialize through $url returned $authed (403 means a Host mismatch: add the Host tailscale sends to VOLTA_MCP_ALLOWED_HOSTS)"
 echo "OK: MCP answers at $url with the bearer, and refuses without it."
+# Moved with --port: drop the old route, but only if it is still ours.
+if [[ -n $OLD_PORT && $OLD_PORT != "$PORT" && $(serve_state "$OLD_PORT") == ours ]]; then
+  tailscale serve --https="$OLD_PORT" off >/dev/null
+  echo "Removed the old route on port $OLD_PORT."
+fi
 
 cat <<EOF
 

@@ -88,7 +88,9 @@ export const COMMANDS: CommandSpec[] = [
   { tool: 'remote_start', title: 'Remote start', description: 'Allow keyless driving for two minutes.', tier: 'high', upstream: 'remote_start_drive', ready: false, inputSchema: objectSchema(), params: none, summary: () => 'ENABLE KEYLESS DRIVING (remote start)' },
 ];
 
-export const HIGH_RISK_TOOLS = COMMANDS.filter(c => c.tier === 'high').map(c => c.tool);
+// Only ready commands can be named in VOLTA_ENABLE_HIGH_RISK, so naming an
+// unready one is a config error instead of a silent no-op.
+export const HIGH_RISK_TOOLS = COMMANDS.filter(c => c.tier === 'high' && c.ready !== false).map(c => c.tool);
 
 export function enabledCommands(highRisk: Set<string>) {
   return COMMANDS.filter(c => c.ready !== false && (c.tier === 'standard' || highRisk.has(c.tool)));
@@ -134,6 +136,11 @@ export class Confirmations {
     return this.wrong.length >= (this.options.lockoutWrongCodes ?? 5);
   }
 
+  full() {
+    this.sweep();
+    return [...this.items.values()].filter(p => p.state === 'pending').length >= this.options.maxPending;
+  }
+
   private sweep() {
     const now = this.options.now();
     for (const [id, p] of this.items) {
@@ -145,9 +152,7 @@ export class Confirmations {
   }
 
   create(vehicleId: number, spec: CommandSpec, params: Record<string, unknown>, mode: ConfirmationMode) {
-    this.sweep();
-    const open = [...this.items.values()].filter(p => p.state === 'pending').length;
-    if (open >= this.options.maxPending) throw new InvalidArguments('Too many unconfirmed commands; confirm or cancel one first');
+    if (this.full()) throw new InvalidArguments('Too many unconfirmed commands; confirm or cancel one first');
     if (mode === 'out_of_band' && this.lockedOut()) throw new InvalidArguments('Too many wrong approval codes recently; try again in 15 minutes');
     // 128 random bits, URL-safe: also used as volta-api's Idempotency-Key.
     const id = randomBytes(16).toString('base64url');
@@ -174,7 +179,9 @@ export class Confirmations {
       const presented = typeof code === 'string' && /^\d{6}$/.test(code) ? createHash('sha256').update(code).digest() : null;
       if (!presented || !timingSafeEqual(presented, item.codeSha256!)) {
         item.attempts++;
-        this.wrong.push(this.options.now());
+        // Only real guesses count toward the global lockout: a missing or
+        // malformed code can't hit, so it shouldn't lock the owner out.
+        if (presented) this.wrong.push(this.options.now());
         if (item.attempts >= this.options.maxAttempts) { this.items.delete(id); return { ok: false, reason: 'too_many_attempts' }; }
         return { ok: false, reason: 'wrong_code' };
       }

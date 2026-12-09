@@ -15,12 +15,19 @@ let fake: ReturnType<typeof startFakeVolta>;
 let base: string, bin: string, state: string;
 
 const stubs: Record<string, string> = {
+  // One file per published port under routes/; serve.json, when a test writes
+  // it, stands in for routes owned by something else.
   tailscale: `
+[ -n "$STUB_TS_DOWN" ] && { echo "tailscale is down" >&2; exit 1; }
+mkdir -p "$STUB_STATE/routes"
 case "$*" in
   "status --json") echo '{"Self":{"DNSName":"${DNS}."}}' ;;
-  "serve status --json") cat "$STUB_STATE/serve.json" 2>/dev/null || echo '{}' ;;
-  "serve --bg --https="*) port=\${3#--https=}; printf '{"TCP":{"%s":{"HTTPS":true}},"Web":{"${DNS}:%s":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$port" "$port" "$4" >"$STUB_STATE/serve.json" ;;
-  "serve --https="*" off") rm -f "$STUB_STATE/serve.json" ;;
+  "serve status --json") cat "$STUB_STATE/serve.json" 2>/dev/null || bun -e '
+    const { readdirSync, readFileSync } = require("node:fs"); const dir = process.env.STUB_STATE + "/routes"; const j = { TCP: {}, Web: {} };
+    for (const f of readdirSync(dir)) { const r = JSON.parse(readFileSync(dir + "/" + f, "utf8")); Object.assign(j.TCP, r.TCP); Object.assign(j.Web, r.Web); }
+    console.log(JSON.stringify(j));' ;;
+  "serve --bg --https="*) port=\${3#--https=}; printf '{"TCP":{"%s":{"HTTPS":true}},"Web":{"${DNS}:%s":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "$port" "$port" "$4" >"$STUB_STATE/routes/$port.json" ;;
+  "serve --https="*" off") port=\${2#--https=}; rm -f "$STUB_STATE/routes/$port.json" ;;
   *) echo "unexpected tailscale $*" >&2; exit 9 ;;
 esac`,
   docker: `
@@ -47,11 +54,11 @@ done
 exec /usr/bin/curl "\${args[@]}"`,
 };
 
-async function install(root: string, args: string[] = []) {
+async function install(root: string, args: string[] = [], extraEnv: Record<string, string> = {}) {
   const proc = Bun.spawn(['bash', SCRIPT, ...args], {
     env: {
       PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME!, TMPDIR: base,
-      VOLTA_MCP_ROOT: root, VOLTA_MCP_API_URL: fake.url, VOLTA_MCP_LISTEN_PORT: String(LISTEN), STUB_STATE: state,
+      VOLTA_MCP_ROOT: root, VOLTA_MCP_API_URL: fake.url, VOLTA_MCP_LISTEN_PORT: String(LISTEN), STUB_STATE: state, ...extraEnv,
     },
     stdout: 'pipe', stderr: 'pipe',
   });
@@ -104,7 +111,8 @@ describe('install.sh', () => {
     expect(existsSync(join(root(), 'etc/systemd/system/volta-mcp.service'))).toBe(true);
     expect(r.log).toContain(`tailscale serve --bg --https=8862 http://127.0.0.1:${LISTEN}`);
     expect(r.log).not.toContain('funnel');
-    expect(await readFile(join(home, 'serve-port'), 'utf8')).toBe('8862\n');
+    expect(await readFile(join(root(), 'etc/volta-mcp/serve-port'), 'utf8')).toBe('8862\n');
+    expect((await stat(join(root(), 'etc/volta-mcp/serve-port'))).mode & 0o777).toBe(0o644);
   }, 60_000);
 
   test('second run keeps the pairing, bearer and serve route', async () => {
@@ -118,45 +126,60 @@ describe('install.sh', () => {
   }, 60_000);
 
   test('refuses a port another serve route uses, and any Funnel', async () => {
-    const saved = await readFile(join(state, 'serve.json'), 'utf8');
     await writeFile(join(state, 'serve.json'), JSON.stringify({ TCP: { 8862: { HTTPS: true } }, Web: { [`${DNS}:8862`]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:9999' } } } } }));
     const taken = await install(root());
     expect([taken.code, taken.out.includes('already uses port 8862')]).toEqual([1, true]);
     await writeFile(join(state, 'serve.json'), JSON.stringify({ AllowFunnel: { [`${DNS}:8862`]: true } }));
     const funnel = await install(root());
     expect([funnel.code, funnel.out.includes('Funnel')]).toEqual([1, true]);
-    await writeFile(join(state, 'serve.json'), saved);
+    await rm(join(state, 'serve.json'));
   }, 60_000);
 
-  test('a rerun without --port reuses the recorded port, and --port moves it', async () => {
-    const moved = await install(join(base, 'moved'), ['--port', '8870']);
+  test('--port moves the route and removes the old one; reruns keep the recorded port', async () => {
+    const moved = await install(root(), ['--port', '8870']);
     expect(moved.code, moved.out).toBe(0);
-    expect(moved.out).toContain(`https://${DNS}:8870/mcp`);
-    expect(await readFile(join(base, 'moved/var/lib/volta-mcp/serve-port'), 'utf8')).toBe('8870\n');
-    const again = await install(join(base, 'moved'), ['--dry-run']);
-    expect(again.out).toContain(`https://${DNS}:8870/mcp (ours)`);
-    // Hand the serve route back to the main install for the tests below.
-    expect((await install(join(base, 'moved'), ['--uninstall'])).code).toBe(0);
-    expect((await install(root())).code).toBe(0);
+    expect(moved.out).toContain(`OK: MCP answers at https://${DNS}:8870/mcp`);
+    expect(moved.out).toContain('Removed the old route on port 8862.');
+    expect([existsSync(join(state, 'routes/8862.json')), existsSync(join(state, 'routes/8870.json'))]).toEqual([false, true]);
+    expect(await readFile(join(root(), 'etc/volta-mcp/serve-port'), 'utf8')).toBe('8870\n');
+    expect((await install(root(), ['--dry-run'])).out).toContain(`https://${DNS}:8870/mcp (ours)`);
+    const back = await install(root(), ['--port', '8862']);
+    expect(back.code, back.out).toBe(0);
+    expect([existsSync(join(state, 'routes/8862.json')), existsSync(join(state, 'routes/8870.json'))]).toEqual([true, false]);
   }, 120_000);
 
+  test('a bad recorded port is refused', async () => {
+    await mkdir(join(base, 'badport/etc/volta-mcp'), { recursive: true });
+    await writeFile(join(base, 'badport/etc/volta-mcp/serve-port'), '99999\n');
+    const r = await install(join(base, 'badport'), ['--dry-run']);
+    expect([r.code, r.out.includes('bad port')]).toEqual([1, true]);
+  });
+
+  test('uninstall still stops the service when Tailscale is down', async () => {
+    await mkdir(join(base, 'down/etc/systemd/system'), { recursive: true });
+    await writeFile(join(base, 'down/etc/systemd/system/volta-mcp.service'), '');
+    const r = await install(join(base, 'down'), ['--uninstall'], { STUB_TS_DOWN: '1' });
+    expect([r.code, r.out.includes('left as is')], r.out).toEqual([0, true]);
+    expect(existsSync(join(base, 'down/etc/systemd/system/volta-mcp.service'))).toBe(false);
+    expect(existsSync(join(state, 'routes/8862.json'))).toBe(true);
+  });
+
   test('uninstall leaves a serve route that is not ours', async () => {
-    const saved = await readFile(join(state, 'serve.json'), 'utf8');
     const foreign = JSON.stringify({ TCP: { 8862: { HTTPS: true } }, Web: { [`${DNS}:8862`]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:9999' } } } } });
     await writeFile(join(state, 'serve.json'), foreign);
     const r = await install(join(base, 'other'), ['--uninstall']);
     expect([r.code, r.out.includes('left as is')]).toEqual([0, true]);
     expect(await readFile(join(state, 'serve.json'), 'utf8')).toBe(foreign);
-    await writeFile(join(state, 'serve.json'), saved);
+    await rm(join(state, 'serve.json'));
   }, 60_000);
 
   test('uninstall (no --port needed) stops the service, removes the unit, port file and serve route', async () => {
     const r = await install(root(), ['--uninstall']);
     expect(r.code).toBe(0);
     expect(existsSync(join(root(), 'etc/systemd/system/volta-mcp.service'))).toBe(false);
-    expect(existsSync(join(root(), 'var/lib/volta-mcp/serve-port'))).toBe(false);
+    expect(existsSync(join(root(), 'etc/volta-mcp'))).toBe(false);
     expect(existsSync(join(root(), 'var/lib/volta-mcp/grok-bearer'))).toBe(true); // state is kept
-    expect(existsSync(join(state, 'serve.json'))).toBe(false);
+    expect(existsSync(join(state, 'routes/8862.json'))).toBe(false);
     expect(existsSync(join(state, 'pid'))).toBe(false);
   }, 60_000);
 });

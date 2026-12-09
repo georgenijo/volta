@@ -88,14 +88,154 @@
     "avgIdleDrainPctPerDay": 0.6,
     "history": [
       {
-        "date": "2026-11-01",
+        "date": "2026-12-01",
+        "ratedRangeAt100Km": 527.0,
+        "capacityKwh": 73.9
+      },
+      {
+        "date": "2026-11-30",
+        "ratedRangeAt100Km": 527.1,
+        "capacityKwh": 73.91
+      },
+      {
+        "date": "2026-11-29",
+        "ratedRangeAt100Km": 527.2,
+        "capacityKwh": 73.92
+      },
+      {
+        "date": "2026-11-28",
+        "ratedRangeAt100Km": 527.3,
+        "capacityKwh": 73.93
+      },
+      {
+        "date": "2026-11-27",
+        "ratedRangeAt100Km": 527.4,
+        "capacityKwh": 73.94
+      },
+      {
+        "date": "2026-11-26",
+        "ratedRangeAt100Km": 527.5,
+        "capacityKwh": 73.95
+      },
+      {
+        "date": "2026-11-25",
+        "ratedRangeAt100Km": 527.6,
+        "capacityKwh": 73.96
+      },
+      {
+        "date": "2026-11-24",
+        "ratedRangeAt100Km": 527.7,
+        "capacityKwh": 73.97
+      },
+      {
+        "date": "2026-11-23",
+        "ratedRangeAt100Km": 527.8,
+        "capacityKwh": 73.98
+      },
+      {
+        "date": "2026-11-22",
+        "ratedRangeAt100Km": 527.9,
+        "capacityKwh": 73.99
+      },
+      {
+        "date": "2026-11-21",
         "ratedRangeAt100Km": 528.0,
         "capacityKwh": 74.0
       },
       {
-        "date": "2026-12-01",
-        "ratedRangeAt100Km": 527.0,
-        "capacityKwh": 73.9
+        "date": "2026-11-20",
+        "ratedRangeAt100Km": 528.1,
+        "capacityKwh": 74.01
+      },
+      {
+        "date": "2026-11-19",
+        "ratedRangeAt100Km": 528.2,
+        "capacityKwh": 74.02
+      },
+      {
+        "date": "2026-11-18",
+        "ratedRangeAt100Km": 528.3,
+        "capacityKwh": 74.03
+      },
+      {
+        "date": "2026-11-17",
+        "ratedRangeAt100Km": 528.4,
+        "capacityKwh": 74.04
+      },
+      {
+        "date": "2026-11-16",
+        "ratedRangeAt100Km": 528.5,
+        "capacityKwh": 74.05
+      },
+      {
+        "date": "2026-11-15",
+        "ratedRangeAt100Km": 528.6,
+        "capacityKwh": 74.06
+      },
+      {
+        "date": "2026-11-14",
+        "ratedRangeAt100Km": 528.7,
+        "capacityKwh": 74.07
+      },
+      {
+        "date": "2026-11-13",
+        "ratedRangeAt100Km": 528.8,
+        "capacityKwh": 74.08
+      },
+      {
+        "date": "2026-11-12",
+        "ratedRangeAt100Km": 528.9,
+        "capacityKwh": 74.09
+      },
+      {
+        "date": "2026-11-11",
+        "ratedRangeAt100Km": 529.0,
+        "capacityKwh": 74.1
+      },
+      {
+        "date": "2026-11-10",
+        "ratedRangeAt100Km": 529.1,
+        "capacityKwh": 74.11
+      },
+      {
+        "date": "2026-11-09",
+        "ratedRangeAt100Km": 529.2,
+        "capacityKwh": 74.12
+      },
+      {
+        "date": "2026-11-08",
+        "ratedRangeAt100Km": 529.3,
+        "capacityKwh": 74.13
+      },
+      {
+        "date": "2026-11-07",
+        "ratedRangeAt100Km": 529.4,
+        "capacityKwh": 74.14
+      },
+      {
+        "date": "2026-11-06",
+        "ratedRangeAt100Km": 529.5,
+        "capacityKwh": 74.15
+      },
+      {
+        "date": "2026-11-05",
+        "ratedRangeAt100Km": 529.6,
+        "capacityKwh": 74.16
+      },
+      {
+        "date": "2026-11-04",
+        "ratedRangeAt100Km": 529.7,
+        "capacityKwh": 74.17
+      },
+      {
+        "date": "2026-11-03",
+        "ratedRangeAt100Km": 529.8,
+        "capacityKwh": 74.18
+      },
+      {
+        "date": "2026-11-02",
+        "ratedRangeAt100Km": 529.9,
+        "capacityKwh": 74.19
       }
     ]
   },

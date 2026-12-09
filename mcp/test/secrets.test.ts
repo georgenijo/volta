@@ -55,6 +55,7 @@ describe('config', () => {
     expect(() => loadConfig({ VOLTA_API_URL: 'http://192.0.2.10:8081' })).toThrow();
     expect(loadConfig({ VOLTA_API_URL: 'https://api.example.com' }).apiUrl).toBe('https://api.example.com');
     expect(() => loadConfig({ ...base, VOLTA_COMMANDS_ENABLED: 'true', VOLTA_ENABLE_HIGH_RISK: 'erase_user_data' })).toThrow();
+    expect(() => loadConfig({ ...base, VOLTA_COMMANDS_ENABLED: 'true', VOLTA_ENABLE_HIGH_RISK: 'remote_start' })).toThrow('unknown command'); // not ready yet
     expect(() => loadConfig({ ...base, VOLTA_ENABLE_HIGH_RISK: 'unlock_vehicle' })).toThrow();
     expect(loadConfig({ ...base, VOLTA_COMMANDS_ENABLED: 'true', VOLTA_ENABLE_HIGH_RISK: 'unlock_vehicle' }).highRisk).toEqual(new Set(['unlock_vehicle']));
     expect(() => loadConfig({ ...base, VOLTA_SHARE_LOCATION: 'yes' })).toThrow();

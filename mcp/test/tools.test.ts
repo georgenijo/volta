@@ -205,11 +205,32 @@ describe('brute-force protection', () => {
     }
     // Even the right code is refused now, and no new code is sent.
     expect(data(await tools.call('confirm_command', { confirmation_id: c, code: notifier.sent[2]!.code })).error).toBe('locked_out');
-    expect(data(await tools.call('set_charge_limit', { percent: 80 })).error).toBe('invalid_arguments');
+    expect(data(await tools.call('set_charge_limit', { percent: 80 })).error).toBe('locked_out');
     expect(notifier.sent).toHaveLength(3);
     expect(fake.commands).toHaveLength(0);
     advance(15 * 60_000 + 1);
     expect(data(await tools.call('set_charge_limit', { percent: 80 })).status).toBe('confirmation_required');
+  });
+});
+
+describe('lockout edge cases', () => {
+  test('refusals for lockout or too many pending do not spend the request budget', async () => {
+    const { tools, advance } = setup({ confirmation: 'chat' });
+    for (let i = 0; i < 5; i++) expect(data(await tools.call('lock_vehicle', {})).status).toBe('confirmation_required');
+    for (let i = 0; i < 20; i++) expect(data(await tools.call('lock_vehicle', {})).error).toBe('invalid_arguments');
+    advance(120_001); // the five pending requests expire
+    for (let i = 0; i < 5; i++) expect(data(await tools.call('lock_vehicle', {})).status).toBe('confirmation_required');
+  });
+
+  test('missing or malformed codes do not count toward the global lockout', async () => {
+    const { tools, notifier } = setup();
+    for (let round = 0; round < 3; round++) {
+      const id = data(await tools.call('lock_vehicle', {})).confirmation_id;
+      for (const code of [undefined, 'abc']) expect(data(await tools.call('confirm_command', { confirmation_id: id, ...(code ? { code } : {}) })).error).toBe('wrong_code');
+      await tools.call('cancel_command', { confirmation_id: id });
+    }
+    const id = data(await tools.call('lock_vehicle', {})).confirmation_id;
+    expect(data(await tools.call('confirm_command', { confirmation_id: id, code: notifier.sent.at(-1)!.code })).status).toBe('sent');
   });
 });
 
@@ -315,7 +336,10 @@ describe('history', () => {
 
   test('battery, records and mileage', async () => {
     const { tools } = setup();
-    expect(data(await tools.call('get_battery_health', {})).healthPercent).toBe(94.6);
+    const battery = data(await tools.call('get_battery_health', {}));
+    expect(battery.healthPercent).toBe(94.6);
+    // volta-api sends history newest first; the latest 24 days are kept.
+    expect([battery.history.length, battery.history[0].date, battery.history[23].date]).toEqual([24, '2026-12-01', '2026-11-08']);
     expect(data(await tools.call('get_records', {})).drives.longestKm.value).toBe(431.2);
     expect(data(await tools.call('get_mileage', { bucket: 'week' })).items[0].driveCount).toBe(51);
     expect(fake.reads).toEqual(['/v1/vehicles/1/battery', '/v1/vehicles/1/records?tz=America%2FLos_Angeles', '/v1/vehicles/1/mileage?bucket=week']);

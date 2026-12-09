@@ -189,6 +189,10 @@ export class Tools {
     const params = spec.params(args);
     const vehicleId = await this.vehicle(args);
     const mode = this.modeFor(spec);
+    // Refusals that create() would make are checked first, so they don't
+    // spend the request budget.
+    if (mode === 'out_of_band' && this.confirmations.lockedOut()) return failure('locked_out', 'Too many wrong approval codes recently; try again in 15 minutes.', { retryAfterSeconds: 900 });
+    if (this.confirmations.full()) throw new InvalidArguments('Too many unconfirmed commands; confirm or cancel one first');
     if (!this.requests.take()) return failure('rate_limited', 'Too many command requests; try again in a few minutes.', { retryAfterSeconds: 600 });
     const { item, code } = this.confirmations.create(vehicleId, spec, params, mode);
     if (code) {

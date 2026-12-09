@@ -241,12 +241,12 @@ The prototype borrows the second repo's good ideas.
   - the audit log never holds destinations, coordinates, codes or VINs.
 
 **Verified locally:**
-- `bun test`: 68 tests against a loopback fake volta-api with synthetic
+- `bun test`: 72 tests against a loopback fake volta-api with synthetic
   fixtures. They include the real binary's commands and serving MCP.
 - **`install.sh` run end to end** with stub `tailscale`, `docker`, `systemctl`
   and `runuser`. Covered: first run, rerun (no re-pairing, bearer kept), port
-  conflict, Funnel refusal, dry run, a recorded custom port, uninstall without
-  `--port`, and uninstall leaving someone else's route alone.
+  conflict, Funnel refusal, dry run, moving the port (old route removed), uninstall without
+  `--port` or with Tailscale down, and uninstall leaving someone else's route alone.
 - `tsc --noEmit` and `shellcheck`.
 - The **official MCP TypeScript SDK client (1.32.2)** against the server.
 

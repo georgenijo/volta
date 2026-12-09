@@ -17,7 +17,8 @@ export type HistorySpec = {
   locationFields?: string[];
 };
 
-const PAGE = ['items', 'nextCursor', 'id', 'start', 'end', 'source'];
+// No tool takes a cursor, so nextCursor is not passed on.
+const PAGE = ['items', 'id', 'start', 'end', 'source'];
 
 const vehicleId = { vehicle_id: { type: 'integer', minimum: 1 } };
 const schema = (properties: Record<string, unknown> = {}) => ({ type: 'object', properties: { ...vehicleId, ...properties }, additionalProperties: false });
@@ -83,10 +84,11 @@ export const HISTORY: HistorySpec[] = [
     inputSchema: schema(), route: 'battery',
     fields: ['capacityNewKwh', 'capacityNowKwh', 'healthPercent', 'ratedRangeAt100Km', 'avgIdleDrainPctPerDay', 'history', 'date', 'capacityKwh'],
     query: a => { only(a, []); return {}; },
-    // The full history can be long; the latest 24 points are enough to talk about a trend.
+    // The full history can be long; the latest 24 points are enough to talk
+    // about a trend. volta-api sends it newest first.
     shape: body => {
       const b = body as Record<string, unknown>;
-      return Array.isArray(b.history) ? { ...b, history: b.history.slice(-24) } : b;
+      return Array.isArray(b.history) ? { ...b, history: b.history.slice(0, 24) } : b;
     },
   },
   {
