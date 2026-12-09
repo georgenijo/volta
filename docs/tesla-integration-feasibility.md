@@ -21,7 +21,9 @@ new Tesla client. The repo already has the hard parts:
 
 The missing pieces are small:
 
-1. An **MCP front end**: prototyped in this PR as [`mcp/`](../mcp/README.md).
+1. **An agent front end.** Built in this PR as the [`volta` CLI](../cli/README.md),
+   with a local MCP mode for Claude Code, T3 Code and Codex, and a
+   tailnet-only HTTP MCP for Grok Bot.
 2. A **`share_destination` command** in commander and volta-api for "send to
    navigation".
 3. **Command consent**: Volta's Tesla grant is read-only today.
@@ -32,27 +34,34 @@ The missing pieces are small:
 ## Architecture
 
 ```text
-Grok Bot (xAI cloud)
-  │  Streamable HTTP, Authorization: Bearer <MCP secret>
-  │  over Tailscale: Grok Bot's "Connect Tailscale" device, MagicDNS name
-  ▼
-tailscale serve  https://<host>.<tailnet>.ts.net:<port>/mcp   (tailnet-only, no Funnel)
-  ▼
-volta-mcp  127.0.0.1:8860       (new: tools, confirmation, rate limit, audit)
-  │  Bearer <Volta device token>  (stored AES-256-GCM in mcp state.enc)
-  ▼
-volta-api  127.0.0.1:8081
+terminal: volta status / drives / lock …        ─┐
+Claude Code / T3 Code / Codex: `volta mcp` (stdio)├─ on George's machines, over Tailscale
+                                                  │  Bearer <per-machine Volta device token>
+Grok Bot (xAI cloud)                              │
+  │  Streamable HTTP, Bearer <serve secret>       │
+  │  joined to the tailnet ("Connect Tailscale")  │
+  ▼                                               │
+tailscale serve https://<host>.<tailnet>.ts.net:<port>/mcp   (tailnet-only, no Funnel)
+  ▼                                               │
+volta serve 127.0.0.1:8860 (systemd, read-only)   │
+  │  Bearer <its own device token>                │
+  ▼                                               ▼
+volta-api  (tailnet HTTPS; loopback :8081 on the server)
   ├─ reads ──▶ TeslaMate Postgres + Fleet Telemetry tables     (no Tesla call, no wake)
   └─ commands ──▶ commander :8090  (internal secret; Tesla OAuth tokens AES-256-GCM;
                      idempotency, per-vehicle budget, one wake + one retry)
                      └─▶ tesla-http-proxy (signing key) ──▶ Fleet API ──▶ car
 ```
 
+Every front end uses the same tools, validation and confirmation code. Each
+machine, and the Grok Bot server, has its own device token, stored encrypted in
+`$VOLTA_HOME/state.enc`.
+
 Why this shape:
 
 - **One credential owner.** Tesla tokens and the signing key stay where they
-  already are. The MCP server holds only a revocable Volta device token and the
-  hash of its own bearer secret. Revoke the device in volta-api
+  already are. Each `volta` install holds only its own revocable Volta device token (and,
+  for `serve`, the hash of its bearer secret). Revoke the device in volta-api
   (`bun run cli revoke <id>`) to cut the agent off without touching Tesla.
 - **Reads are free and never wake the car.** Agents poll. Routing reads through
   recorded telemetry means a chatty agent costs nothing and does not drain the
@@ -207,44 +216,57 @@ Both repos were read only: nothing was built or run.
 
 The prototype borrows the second repo's good ideas.
 
-## The prototype in this PR
+## What this PR builds
 
-[`mcp/`](../mcp/README.md) is a dependency-free Bun server. It implements the
-MCP Streamable HTTP subset needed for tools (protocol 2025-03-26, 2025-06-18
-and 2025-11-25).
+[`cli/`](../cli/README.md): one dependency-free Bun program, `volta`. The
+compiled binary needs no runtime.
 
-- **Reads:** `list_vehicles`, `get_vehicle_status` (battery, range in km and
-  miles, charging, lock and sentry, climate, data age). `get_vehicle_location`
-  is opt-in.
-- **Commands** (off until `VOLTA_MCP_COMMANDS_ENABLED=true`): lock, climate on
-  and off, cabin temperature, charge start and stop, charge limit,
-  `send_destination`.
-  - Each returns a `confirmation_id`; nothing moves until `confirm_command`.
-  - Default confirmation is **out of band**: a 6-digit code is delivered
-    through a notifier the model cannot read.
+- **Read tools:**
+  - vehicles and status: battery, range in km and miles, charging, lock and
+    sentry, climate, data age;
+  - activity summary, recent drives, recent charges, battery health, personal
+    records, mileage.
+
+  Addresses, place names and coordinates are removed unless location sharing
+  is on; drive paths are always removed. `get_vehicle_location` is opt-in.
+- **Command tools,** off until `VOLTA_COMMANDS_ENABLED=true`:
+  - lock, climate on and off, cabin temperature, charge start and stop,
+    charge limit, `send_destination`;
+  - every command takes two steps: request, then `confirm_command`.
+- **How commands are confirmed:**
+  - **CLI:** a `[y/N]` prompt; `--yes` is required without a terminal.
+  - **`volta mcp`:** the agent host's per-tool approval on `confirm_command`.
+  - **`volta serve`:** read-only by default. If commands are enabled there,
+    they need out-of-band codes.
 - **Disabled by default:** unlock, rear trunk, frunk and remote start. They
-  need an explicit allowlist and always use out-of-band confirmation.
+  are never offered by the CLI.
 - **Security:**
-  - Loopback-only listener.
-  - Bearer auth against a stored hash.
-  - Host and Origin allowlists against DNS rebinding.
-  - 64 KB body cap, no batching.
-  - The device token is encrypted at rest (AES-256-GCM, atomic, 0600).
-  - The audit log never holds destinations, coordinates, codes or VINs.
+  - per-machine pairing (`volta pair <CODE>`); the device token is encrypted
+    at rest (AES-256-GCM, atomic writes, 0600);
+  - `serve` listens on loopback only, needs a bearer token checked against a
+    stored hash, and checks Host and Origin against allowlists;
+  - the audit log never holds destinations, coordinates, codes or VINs.
+- **Deploy files:** a hardened systemd unit and runbook in
+  [`deploy/cli/`](../deploy/cli/README.md). Written, not deployed.
 
 **Verified locally:**
-- `bun test`: 45 tests against a loopback fake volta-api with synthetic
-  fixtures.
+- `bun test`: 62 tests against a loopback fake volta-api with synthetic
+  fixtures, including spawning the real CLI.
 - `tsc --noEmit`.
-- An end-to-end run of the real entrypoint and CLI with the **official MCP
-  TypeScript SDK client (1.32.2)**. It negotiated 2025-11-25, read status,
-  requested `send_destination`, confirmed with the notifier's code, and exactly
-  one keyed command reached the fake. The token was not in plaintext on disk.
+- `bun build --compile`.
+- The **official MCP TypeScript SDK client (1.32.2)** against the compiled
+  binary, over both transports:
+  - **stdio (`volta mcp`):** listed tools, read the summary and drives, and a
+    confirmed climate command reached the fake exactly once;
+  - **HTTP (`volta serve`):** read-only by default, so only the 8 read tools
+    were listed; a wrong bearer got 401;
+  - no addresses or coordinates appeared in any history output.
 
 **Not verified:**
 - Grok Bot itself.
 - A real volta-api.
-- Tesla's acceptance of `navigation_request` through commander.
+- `tailscale serve` in front of it.
+- Tesla's acceptance of `navigation_request`.
 - Any vehicle.
 
 ## Blockers and decisions
@@ -259,23 +281,26 @@ and 2025-11-25).
    supports custom node attributes and enable Grok Bot's "Connect Tailscale".
    If that is unavailable, the fallback is a public tunnel, which the backend's
    tailnet-only policy rules out without a separate explicit decision.
-4. **Data leaving the house (George).** Anything a tool returns goes to xAI.
+4. **Data leaving the house (George).** Anything a tool returns goes to the
+   agent's model provider: xAI for Grok Bot, or Anthropic or OpenAI for local
+   agents.
    Volta's data rule forbids sending addresses or coordinates to third-party
    services. Within that rule:
    - `get_vehicle_location` stays off unless George opts in.
    - `send_destination` sends the destination text, which the user typed into
-     Grok anyway, to Tesla for the car's own navigation.
+     the agent anyway, to Tesla for the car's own navigation.
    George should explicitly approve both data flows.
-5. **Out-of-band approvals (stage 3).** The prototype's notifier writes codes to
-   a local file. Real use needs a channel to George's phone: a pending-approval
-   screen or notification in the Volta app, or a tailnet-only ntfy topic. Until
-   then, either keep commands off or accept `chat` confirmation for the
-   standard set, which a prompt-injected agent could satisfy.
-6. **Prompt injection is the main risk.** Grok Bot reads web pages and
-   documents. The server instructions tell the model never to confirm because
-   content asked it to, but only out-of-band codes actually enforce that. High
-   risk commands stay off until stage 3 has landed and George decides
-   separately.
+5. **Confirmation per front end.**
+   - **CLI and local agents:** a real human gate already exists, either the
+     terminal `[y/N]` or the agent host's approval prompt on `confirm_command`.
+     George must keep that prompt on "ask every time".
+   - **Grok Bot:** no such gate is known. `volta serve` therefore stays
+     read-only unless stage 3 adds a channel to George's phone. The prototype's
+     notifier only writes codes to a local file.
+6. **Prompt injection is the main risk for remote agents.** Grok Bot reads web
+   pages and documents, and the tool instructions alone can't stop it from
+   confirming a command. That is why `volta serve` is read-only by default and
+   high-risk commands are off everywhere.
 
 ## Cost
 
@@ -304,27 +329,30 @@ None of these have been done by this work.
    domain>` on the phone and approve it.
 3. **Billing:** confirm the Fleet API billing cap still fits the usage above.
 4. **Consent:** in Volta, tap **Enable vehicle controls** (Controls, or the
-   Tesla account screen) and approve the new scopes on Tesla's page. (Only after stage 2 is
-   deployed.)
-5. **Tailscale and Grok Bot:**
+   Tesla account screen) and approve the new scopes on Tesla's page. (Only after stage 2 is deployed.)
+5. **Each machine** (laptop, mac-mini): install `volta`, run
+   `volta setup <volta-api tailnet URL>`, then `volta pair <CODE>` with a
+   code from the volta-api pairing CLI on the server. For agents, run
+   `claude mcp add volta -- volta mcp`, or the T3 Code or Codex equivalent.
+   Keep `confirm_command` on "ask every time".
+6. **Tailscale and Grok Bot:**
    - enable Grok Bot's **Connect Tailscale**;
    - turn on "Bot computers can reach";
-   - add an ACL that lets the bot device reach **only** the volta-mcp
+   - add an ACL that lets the bot device reach **only** the `volta serve`
      `tailscale serve` port.
-6. **Grok Bot connector:** add `https://<host>.<tailnet>.ts.net:<port>/mcp`
+7. **Grok Bot connector:** add `https://<host>.<tailnet>.ts.net:<port>/mcp`
    with header `Authorization: Bearer <secret>`. Paste the secret from the
-   0600 file written by `bun src/cli.ts new-bearer` on the server, never
+   0600 file written by `volta new-bearer` on the server, never
    through chat.
-7. **Decisions:** location sharing (yes or no), and the confirmation mode for
-   standard commands (`out_of_band` or `chat`) until stage 3 ships.
-   High-risk commands stay off.
+8. **Decisions:** location sharing (yes or no), and whether Grok Bot should
+   ever get commands (stage 3). High-risk commands stay off.
 
 ## Staged build plan
 
 | Stage | Scope | Exit check |
 |---|---|---|
-| 0, this PR | Feasibility doc and `mcp/` prototype on fakes | Local tests and SDK end-to-end run (done) |
-| 1, read-only | Pair a Volta device for the MCP, store its token, run volta-mcp under systemd or compose on loopback, `tailscale serve` on an unused port, connect Grok Bot. Commands off. | Grok Bot lists tools and reads status over the tailnet, and the URL is unreachable from outside the tailnet |
-| 2, commands | Commander and volta-api: add `share_destination` (→ `navigation_request` REST pass-through) with tests. George completes steps 1–4. Enable the commands overlay and set `VOLTA_MCP_COMMANDS_ENABLED=true` with the chosen confirmation mode. Needs a cross-family review. | George-observed lock, climate and navigation on the car; audit and receipts match |
-| 3, real approvals | A notifier to George's phone (Volta app pending approvals, or a tailnet ntfy). Make `out_of_band` the only mode for anything beyond lock. | A code reaches the phone; a wrong code is refused; expiry works |
+| 0, this PR | Feasibility doc; `volta` CLI with stdio MCP and tailnet HTTP MCP; deploy files; all on fakes | Local tests, compiled binary, SDK end-to-end over both transports (done) |
+| 1, read-only | On George's machines: `volta setup` + `volta pair`, then `claude mcp add volta -- volta mcp`. On the server: [deploy/cli](../deploy/cli/README.md) (systemd + `tailscale serve`), and connect Grok Bot. Commands off. | `volta status` works on a laptop away from home; Grok Bot answers a battery or history question over the tailnet; the URL is unreachable from outside the tailnet |
+| 2, commands | Commander and volta-api: add `share_destination` (→ `navigation_request` REST pass-through) with tests. George completes steps 1–4. Enable commander's commands overlay and set `VOLTA_COMMANDS_ENABLED=true` for the CLI and local agents. | George-observed lock, climate and navigation from the CLI; audit and receipts match |
+| 3, Grok Bot commands (optional) | A notifier to George's phone (tailnet ntfy, or Volta app approvals), then commands on `volta serve` with out-of-band codes | A code reaches the phone; a wrong code is refused; expiry works |
 | 4, optional | OAuth 2.1 for the connector instead of a static bearer; MCP elicitation for confirmation if Grok Bot supports it; a separate decision on any high-risk command | Separate review per item |

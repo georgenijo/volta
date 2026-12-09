@@ -1,0 +1,13 @@
+{
+  "summary": { "range": "7d", "distanceKm": 212.4, "driveCount": 9, "chargeCount": 2, "energyUsedKwh": 31.2, "efficiencyWhPerKm": 146.9, "energyAddedKwh": 35.0, "chargeCost": 6.3, "currency": "USD", "periodStart": "2026-12-01T08:00:00.000Z", "periodEnd": "2026-12-08T18:00:00.000Z", "timeZone": "America/Los_Angeles" },
+  "drives": { "items": [
+    { "id": 42, "start": "2026-12-08T16:10:00.000Z", "end": "2026-12-08T16:42:00.000Z", "startAddress": "1 Example Plaza, San Francisco, CA", "endAddress": "500 Example Ave, Palo Alto, CA", "distanceKm": 52.1, "durationMin": 32, "startBatteryLevel": 84, "endBatteryLevel": 72, "energyUsedKwh": 7.9, "efficiencyWhPerKm": 151.6, "maxSpeedKph": 112, "avgSpeedKph": 97.7, "outsideTempAvgC": 11.5 }
+  ], "nextCursor": null },
+  "charges": { "items": [
+    { "id": 17, "start": "2026-12-07T05:00:00.000Z", "end": "2026-12-07T09:30:00.000Z", "address": "1 Example Plaza, San Francisco, CA", "placeName": "Office", "energyAddedKwh": 17.5, "energyUsedKwh": 19.1, "startBatteryLevel": 55, "endBatteryLevel": 80, "durationMin": 270, "maxPowerKw": 7.6, "fastCharger": false, "cost": 3.15, "currency": "USD", "outsideTempAvgC": 9.0, "latitude": 37.7793, "longitude": -122.4193, "city": "San Francisco", "street": "Example Plaza" }
+  ], "nextCursor": null },
+  "battery": { "capacityNewKwh": 78.1, "capacityNowKwh": 73.9, "healthPercent": 94.6, "ratedRangeAt100Km": 527.0, "avgIdleDrainPctPerDay": 0.6,
+    "history": [ { "date": "2026-11-01", "ratedRangeAt100Km": 528.0, "capacityKwh": 74.0 }, { "date": "2026-12-01", "ratedRangeAt100Km": 527.0, "capacityKwh": 73.9 } ] },
+  "records": { "vehicleId": 1, "timeZone": "America/Los_Angeles", "driveCount": 120, "chargeCount": 48, "drives": { "longestKm": { "id": 9, "start": "2026-08-02T15:00:00.000Z", "value": 431.2 } } },
+  "mileage": [ { "start": "2026-11-01T07:00:00.000Z", "distanceKm": 1104.2, "driveCount": 51, "energyUsedKwh": 160.3 } ]
+}

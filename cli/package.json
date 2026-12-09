@@ -1,11 +1,12 @@
 {
-  "name": "volta-mcp",
-  "version": "0.1.0",
+  "name": "volta-cli",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "bin": { "volta": "src/main.ts" },
   "scripts": {
-    "start": "bun src/index.ts",
-    "cli": "bun src/cli.ts",
+    "volta": "bun src/main.ts",
+    "build": "bun build --compile src/main.ts --outfile dist/volta",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

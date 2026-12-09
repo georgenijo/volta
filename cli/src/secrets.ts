@@ -72,3 +72,23 @@ export class SecretStore {
     try { await handle.sync(); } finally { await handle.close(); }
   }
 }
+
+// The state key comes from VOLTA_ENCRYPTION_KEY (for example through a secret
+// manager) or from $VOLTA_HOME/key, a 0600 file created on first use. The key
+// file keeps the token out of backups and copies of state.enc; it does not
+// protect against someone who can already read this user's files.
+export async function loadKey(home: string, envKey: string | undefined, create: boolean): Promise<Buffer> {
+  if (envKey) return parseKey(envKey);
+  const path = join(home, 'key');
+  try { return parseKey((await readFile(path, 'utf8')).trim()); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !create) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('No encryption key yet: run `volta pair <code>` first');
+      throw error;
+    }
+  }
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const key = randomBytes(32);
+  const file = await open(path, 'wx', 0o600);
+  try { await file.writeFile(key.toString('base64') + '\n'); await file.sync(); } finally { await file.close(); }
+  return key;
+}

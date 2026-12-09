@@ -67,7 +67,7 @@ describe('protocol', () => {
 
   test('tools/list and tools/call work end to end against the fake volta-api', async () => {
     const list = await (await rpc({ jsonrpc: '2.0', id: 4, method: 'tools/list' }, { 'Mcp-Session-Id': session, 'MCP-Protocol-Version': '2025-06-18' })).json() as any;
-    expect(list.result.tools.map((t: any) => t.name)).toEqual(['list_vehicles', 'get_vehicle_status', 'lock_vehicle', 'start_climate', 'stop_climate', 'set_cabin_temperature', 'start_charging', 'stop_charging', 'set_charge_limit', 'send_destination', 'confirm_command', 'cancel_command']);
+    expect(list.result.tools.map((t: any) => t.name)).toEqual(['list_vehicles', 'get_vehicle_status', 'get_activity_summary', 'get_recent_drives', 'get_recent_charges', 'get_battery_health', 'get_records', 'get_mileage', 'lock_vehicle', 'start_climate', 'stop_climate', 'set_cabin_temperature', 'start_charging', 'stop_charging', 'set_charge_limit', 'send_destination', 'confirm_command', 'cancel_command']);
     const call = await (await rpc({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_vehicle_status', arguments: {} } }, { 'Mcp-Session-Id': session })).json() as any;
     expect(call.result.structuredContent.battery.percent).toBe(72);
     const hidden = await (await rpc({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'unlock_vehicle', arguments: {} } }, { 'Mcp-Session-Id': session })).json() as any;

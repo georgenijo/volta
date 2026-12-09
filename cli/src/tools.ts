@@ -1,4 +1,5 @@
 import { COMMANDS, Confirmations, InvalidArguments, RateLimit, enabledCommands, type CommandSpec, type ConfirmationMode, type Notifier } from './commands';
+import { HISTORY, redact } from './history';
 import { UpstreamError, type VoltaApi, type VehicleStatus } from './volta';
 
 export type ToolResult = { content: { type: 'text'; text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -22,6 +23,8 @@ export type ToolsOptions = {
   highRisk: Set<string>;
   shareLocation: boolean;
   defaultVehicleId: number | null;
+  // IANA zone for day boundaries in summaries and records.
+  timeZone?: string;
   now: () => number;
   audit: (event: AuditEvent) => void;
   commandsPerMinute?: number;
@@ -67,6 +70,7 @@ export class Tools {
         inputSchema: vehicleOnly, annotations: read,
       },
     ];
+    for (const h of HISTORY) tools.push({ name: h.name, title: h.title, description: `${h.description} Recorded data; never wakes the car.`, inputSchema: h.inputSchema, annotations: read });
     if (this.o.shareLocation) tools.push({
       name: 'get_vehicle_location', title: 'Vehicle location', description: 'Last recorded position, with the place name if known. Never wakes the car.',
       inputSchema: vehicleOnly, annotations: read,
@@ -127,6 +131,8 @@ export class Tools {
         case 'confirm_command': if (this.commands.size) return await this.confirm(args); break;
         case 'cancel_command': if (this.commands.size) return this.cancel(args); break;
       }
+      const history = HISTORY.find(h => h.name === name);
+      if (history) return await this.history(history, args);
       const spec = this.commands.get(name);
       if (spec) return await this.request(spec, args);
       return failure('unknown_tool', `Tool ${name} is not available`);
@@ -157,6 +163,14 @@ export class Tools {
       climate: { on: s.climateOn, insideC: s.insideTempC, outsideC: s.outsideTempC, setpointC: s.driverTempSettingC },
       note: 'null means not recorded. Recorded data, not a live poll; the car was not woken.',
     });
+  }
+
+  private async history(h: typeof HISTORY[number], args: Record<string, unknown>) {
+    const query = h.query(args, this.o.timeZone ?? 'UTC');
+    const id = await this.vehicle(args);
+    const body = await this.o.api.read(`/v1/vehicles/${id}/${h.route}`, query);
+    const shaped = redact(h.shape ? h.shape(body) : body, this.o.shareLocation);
+    return result(Array.isArray(shaped) ? { vehicleId: id, items: shaped } : { vehicleId: id, ...shaped as Record<string, unknown> });
   }
 
   private async location(args: Record<string, unknown>) {

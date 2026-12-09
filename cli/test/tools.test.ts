@@ -17,7 +17,7 @@ function setup(overrides: Partial<ToolsOptions> = {}, fakeOptions: Parameters<ty
   const tools = new Tools({
     api: new HttpVoltaApi(fake.url, () => DEVICE_TOKEN),
     notifier, commandsEnabled: true, confirmation: 'out_of_band', highRisk: new Set(), shareLocation: false,
-    defaultVehicleId: null, now: () => now, audit: e => audit.push(e), ...overrides,
+    defaultVehicleId: null, timeZone: 'America/Los_Angeles', now: () => now, audit: e => audit.push(e), ...overrides,
   });
   return { tools, notifier, audit, advance: (ms: number) => { now += ms; } };
 }
@@ -218,10 +218,54 @@ describe('upstream outcomes', () => {
 describe('read-only mode', () => {
   test('with commands off, only read tools exist and no notifier is needed', async () => {
     const { tools } = setup({ commandsEnabled: false, notifier: null });
-    expect(tools.list().map(t => t.name)).toEqual(['list_vehicles', 'get_vehicle_status']);
+    expect(tools.list().every(t => t.annotations.readOnlyHint)).toBe(true);
+    expect(tools.list().map(t => t.name)).not.toContain('confirm_command');
     for (const name of ['lock_vehicle', 'send_destination', 'confirm_command', 'cancel_command']) {
       expect(data(await tools.call(name, { confirmation_id: 'x' })).error).toBe('unknown_tool');
     }
     expect(fake.commands).toHaveLength(0);
+  });
+});
+
+describe('history', () => {
+  test('summary passes range and time zone; defaults to 7 days', async () => {
+    const { tools } = setup();
+    const d = data(await tools.call('get_activity_summary', {}));
+    expect(d.distanceKm).toBe(212.4);
+    expect(fake.reads).toEqual(['/v1/vehicles/1/summary?range=7d&tz=America%2FLos_Angeles']);
+    expect(data(await tools.call('get_activity_summary', { range: 'year' })).error).toBe('invalid_arguments');
+  });
+
+  test('drives and charges drop addresses and coordinates unless location is shared', async () => {
+    const { tools } = setup();
+    const drives = data(await tools.call('get_recent_drives', { limit: 5, from: '2026-12-01' }));
+    expect(fake.reads[0]).toBe('/v1/vehicles/1/drives?limit=5&from=2026-12-01T00%3A00%3A00.000Z');
+    expect(drives.items[0].distanceKm).toBe(52.1);
+    const charges = await tools.call('get_recent_charges', {});
+    const text = JSON.stringify(drives) + charges.content[0]!.text;
+    for (const leak of ['Example', '37.77', '-122.4', 'Office', 'San Francisco']) expect(text).not.toContain(leak);
+    expect(data(charges).items[0].energyAddedKwh).toBe(17.5);
+  });
+
+  test('with location shared, addresses come through', async () => {
+    const { tools } = setup({ shareLocation: true });
+    const charge = data(await tools.call('get_recent_charges', {})).items[0];
+    expect([charge.placeName, charge.latitude]).toEqual(['Office', 37.7793]);
+  });
+
+  test('list arguments are validated before any request', async () => {
+    const { tools } = setup();
+    for (const args of [{ limit: 0 }, { limit: 26 }, { limit: 2.5 }, { from: 'yesterday' }, { from: '2026-12-08', to: '2026-12-01' }, { sort: 'asc' }]) {
+      expect(data(await tools.call('get_recent_drives', args)).error).toBe('invalid_arguments');
+    }
+    expect(fake.reads).toHaveLength(0);
+  });
+
+  test('battery, records and mileage', async () => {
+    const { tools } = setup();
+    expect(data(await tools.call('get_battery_health', {})).healthPercent).toBe(94.6);
+    expect(data(await tools.call('get_records', {})).drives.longestKm.value).toBe(431.2);
+    expect(data(await tools.call('get_mileage', { bucket: 'week' })).items[0].driveCount).toBe(51);
+    expect(fake.reads).toEqual(['/v1/vehicles/1/battery', '/v1/vehicles/1/records?tz=America%2FLos_Angeles', '/v1/vehicles/1/mileage?bucket=week']);
   });
 });

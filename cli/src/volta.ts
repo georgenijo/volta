@@ -38,6 +38,8 @@ export interface VoltaApi {
   vehicles(): Promise<Vehicle[]>;
   status(vehicleId: number): Promise<VehicleStatus>;
   command(vehicleId: number, name: string, params: Record<string, unknown>, idempotencyKey: string): Promise<CommandResult>;
+  // GET of a read-only volta-api history route, e.g. /v1/vehicles/1/summary.
+  read(path: string, query?: Record<string, string>): Promise<unknown>;
 }
 
 export class UpstreamError extends Error {
@@ -92,6 +94,14 @@ export class HttpVoltaApi implements VoltaApi {
     return body as VehicleStatus;
   }
 
+  async read(path: string, query: Record<string, string> = {}) {
+    if (!/^\/v1\/vehicles\/\d+\/[a-z-]+$/.test(path)) throw new UpstreamError(400, 'invalid_path', 'Not a vehicle read route');
+    const qs = new URLSearchParams(query).toString();
+    const { response, body } = await this.call(qs ? `${path}?${qs}` : path, { method: 'GET', timeoutMs: 15_000 });
+    if (!response.ok || body === null || typeof body !== 'object') { const e = HttpVoltaApi.error(response.status, body); throw new UpstreamError(response.status, e.code, e.message); }
+    return body;
+  }
+
   async command(vehicleId: number, name: string, params: Record<string, unknown>, idempotencyKey: string): Promise<CommandResult> {
     // volta-api allows 70 seconds: commander may wake the car once and retry.
     const { response, body } = await this.call(`/v1/vehicles/${vehicleId}/commands/${encodeURIComponent(name)}`, {
@@ -106,4 +116,24 @@ export class HttpVoltaApi implements VoltaApi {
     const retry = Number(response.headers.get('Retry-After'));
     return { ok: false, status: response.status, code: e.code, message: e.message, retryAfter: Number.isFinite(retry) && retry > 0 ? retry : null };
   }
+}
+
+// Exchanges a one-time pairing code (made on the server with `bun run cli pair`)
+// for this machine's own device token. The token is returned to the caller for
+// encrypted storage and never printed.
+export async function pairDevice(base: string, code: string, deviceName: string, fetcher: typeof fetch = fetch) {
+  const response = await fetcher(`${base}/v1/auth/pair`, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ code, deviceName }),
+  });
+  let body: unknown = null;
+  try { body = await response.json(); } catch { /* non-JSON */ }
+  const token = (body as { token?: unknown } | null)?.token;
+  if (!response.ok || typeof token !== 'string' || token.length < 16) {
+    const e = (body as { error?: { code?: unknown } } | null)?.error;
+    throw new UpstreamError(response.status, typeof e?.code === 'string' ? e.code : 'pairing_failed', `Pairing failed (HTTP ${response.status}${typeof e?.code === 'string' ? `, ${e.code}` : ''})`);
+  }
+  const device = (body as { device?: { id?: unknown } }).device;
+  return { token, deviceId: typeof device?.id === 'number' ? device.id : null };
 }
