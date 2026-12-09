@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { InvalidArguments, destination } from '../src/commands';
 import { MemoryNotifier } from '../src/notify';
 import { Tools, type AuditEvent, type ToolsOptions } from '../src/tools';
 import { HttpVoltaApi } from '../src/volta';
@@ -75,11 +76,11 @@ describe('commands need confirmation', () => {
 
   test('confirming with the out-of-band code sends exactly once, keyed by the confirmation id', async () => {
     const { tools, notifier } = setup();
-    const d = data(await tools.call('send_destination', { destination: '  1 Ferry Building,\n San Francisco ' }));
-    expect(d.summary).toBe('Send destination to the car: "1 Ferry Building, San Francisco"');
+    const d = data(await tools.call('set_charge_limit', { percent: 90 }));
+    expect(d.summary).toBe('Set charge limit to 90%');
     const ok = data(await tools.call('confirm_command', { confirmation_id: d.confirmation_id, code: notifier.sent[0]!.code }));
     expect(ok.status).toBe('sent');
-    expect(fake.commands).toEqual([{ vehicleId: 1, name: 'share_destination', params: { destination: '1 Ferry Building, San Francisco' }, key: d.confirmation_id }]);
+    expect(fake.commands).toEqual([{ vehicleId: 1, name: 'set_charge_limit', params: { percent: 90 }, key: d.confirmation_id }]);
     // A repeated confirm replays the stored result and sends nothing new.
     const again = data(await tools.call('confirm_command', { confirmation_id: d.confirmation_id, code: notifier.sent[0]!.code }));
     expect(again.status).toBe('sent');
@@ -148,10 +149,6 @@ describe('commands need confirmation', () => {
 
 describe('validation', () => {
   test.each([
-    ['send_destination', { destination: 'ab' }],
-    ['send_destination', { destination: 'x'.repeat(301) }],
-    ['send_destination', { destination: 'Main St\u0000' }],
-    ['send_destination', { destination: 42 }],
     ['set_charge_limit', { percent: 49 }],
     ['set_charge_limit', { percent: 80.5 }],
     ['set_cabin_temperature', { celsius: 40 }],
@@ -161,6 +158,58 @@ describe('validation', () => {
     const { tools, notifier } = setup();
     expect(data(await tools.call(tool, args)).error).toBe('invalid_arguments');
     expect(notifier.sent).toHaveLength(0);
+  });
+
+  test('destination text is normalised and bounded (for when send_destination ships)', () => {
+    expect(destination({ destination: '  1 Ferry Building,\n San Francisco ' })).toEqual({ destination: '1 Ferry Building, San Francisco' });
+    for (const bad of ['ab', 'x'.repeat(301), 'Main St\u0000', 'Main\u202eSt', 42]) expect(() => destination({ destination: bad })).toThrow(InvalidArguments);
+    expect(() => destination({ destination: 'Main St', extra: 1 })).toThrow(InvalidArguments);
+  });
+
+  test('cancel_command rejects extra arguments', async () => {
+    const { tools } = setup({ confirmation: 'chat' });
+    expect(data(await tools.call('cancel_command', { confirmation_id: 'x', force: true })).error).toBe('invalid_arguments');
+  });
+});
+
+describe('commands whose upstream does not exist yet', () => {
+  test('send_destination and remote_start are never offered, even when enabled', async () => {
+    const { tools } = setup({ highRisk: new Set(['remote_start']) });
+    const names = tools.list().map(t => t.name);
+    expect(names).not.toContain('send_destination');
+    expect(names).not.toContain('remote_start');
+    expect(data(await tools.call('send_destination', { destination: 'Ferry Building' })).error).toBe('unknown_tool');
+  });
+});
+
+describe('brute-force protection', () => {
+  test('command requests are limited to 10 per 10 minutes', async () => {
+    const { tools, advance } = setup({ confirmation: 'chat' });
+    for (let i = 0; i < 10; i++) {
+      const id = data(await tools.call('lock_vehicle', {})).confirmation_id;
+      await tools.call('cancel_command', { confirmation_id: id });
+    }
+    expect(data(await tools.call('lock_vehicle', {})).error).toBe('rate_limited');
+    advance(10 * 60_000 + 1);
+    expect(data(await tools.call('lock_vehicle', {})).status).toBe('confirmation_required');
+  });
+
+  test('five wrong codes across confirmations lock out new requests and confirms for 15 minutes', async () => {
+    const { tools, notifier, advance } = setup();
+    const wrongFor = (i: number) => notifier.sent[i]!.code === '000000' ? '111111' : '000000';
+    const a = data(await tools.call('lock_vehicle', {})).confirmation_id;
+    const b = data(await tools.call('start_climate', {})).confirmation_id;
+    const c = data(await tools.call('stop_climate', {})).confirmation_id;
+    for (const [id, i, n] of [[a, 0, 2], [b, 1, 2], [c, 2, 1]] as const) {
+      for (let k = 0; k < n; k++) expect(data(await tools.call('confirm_command', { confirmation_id: id, code: wrongFor(i) })).error).toBe('wrong_code');
+    }
+    // Even the right code is refused now, and no new code is sent.
+    expect(data(await tools.call('confirm_command', { confirmation_id: c, code: notifier.sent[2]!.code })).error).toBe('locked_out');
+    expect(data(await tools.call('set_charge_limit', { percent: 80 })).error).toBe('invalid_arguments');
+    expect(notifier.sent).toHaveLength(3);
+    expect(fake.commands).toHaveLength(0);
+    advance(15 * 60_000 + 1);
+    expect(data(await tools.call('set_charge_limit', { percent: 80 })).status).toBe('confirmation_required');
   });
 });
 
@@ -205,12 +254,12 @@ describe('upstream outcomes', () => {
     expect(data(await tools.call('confirm_command', { confirmation_id: id })).error).toBe('command_outcome_unknown');
   });
 
-  test('the audit log carries no destination text', async () => {
+  test('the audit log carries no command parameters or full ids', async () => {
     const { tools, audit } = setup({ confirmation: 'chat' });
-    const id = data(await tools.call('send_destination', { destination: '500 Example Ave, Palo Alto' })).confirmation_id;
+    const id = data(await tools.call('set_cabin_temperature', { celsius: 21.5 })).confirmation_id;
     await tools.call('confirm_command', { confirmation_id: id });
     expect(audit.map(a => a.outcome)).toEqual(['requested', 'sent']);
-    expect(JSON.stringify(audit)).not.toContain('Example Ave');
+    expect(JSON.stringify(audit)).not.toContain('21.5');
     expect(JSON.stringify(audit)).not.toContain(id);
   });
 });
@@ -243,7 +292,8 @@ describe('history', () => {
     expect(drives.items[0].distanceKm).toBe(52.1);
     const charges = await tools.call('get_recent_charges', {});
     const text = JSON.stringify(drives) + charges.content[0]!.text;
-    for (const leak of ['Example', '37.77', '-122.4', 'Office', 'San Francisco']) expect(text).not.toContain(leak);
+    for (const leak of ['Example', '37.77', '37.44', '-122.4', '-122.1', 'Office', 'San Francisco', 'Palo Alto', 'futureField', '_cursorStart', 'route', 'path']) expect(text).not.toContain(leak);
+    expect(Object.keys(drives.items[0]).sort()).toEqual(['avgSpeedKph', 'distanceKm', 'durationMin', 'efficiencyWhPerKm', 'end', 'endBatteryLevel', 'energyUsedKwh', 'id', 'maxSpeedKph', 'outsideTempAvgC', 'ratedWhPerKm', 'start', 'startBatteryLevel']);
     expect(data(charges).items[0].energyAddedKwh).toBe(17.5);
   });
 
@@ -251,6 +301,8 @@ describe('history', () => {
     const { tools } = setup({ shareLocation: true });
     const charge = data(await tools.call('get_recent_charges', {})).items[0];
     expect([charge.placeName, charge.latitude]).toEqual(['Office', 37.7793]);
+    const drive = data(await tools.call('get_recent_drives', {})).items[0];
+    expect([drive.startCity, drive.endLatitude, drive.path, drive.route, drive.futureField]).toEqual(['San Francisco', 37.4419, undefined, undefined, undefined]);
   });
 
   test('list arguments are validated before any request', async () => {

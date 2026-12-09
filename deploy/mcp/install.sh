@@ -2,7 +2,7 @@
 # One-command setup of volta-mcp for Grok Bot on the Volta server.
 #
 #   sudo deploy/mcp/install.sh [--port 8862] [--dry-run]
-#   sudo deploy/mcp/install.sh --uninstall [--port 8862]
+#   sudo deploy/mcp/install.sh --uninstall
 #
 # Run from a checkout of main on the server that runs volta-api. It builds and
 # installs volta-mcp, pairs it with volta-api, mints Grok Bot's bearer, starts
@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT=${VOLTA_MCP_ROOT:-}                     # path prefix, for tests only
 API_URL=${VOLTA_MCP_API_URL:-http://127.0.0.1:8081}
 LISTEN_PORT=${VOLTA_MCP_LISTEN_PORT:-8860}
-PORT=8862
+PORT=
 DRY=0
 UNINSTALL=0
 SVC_USER=volta-mcp
@@ -34,42 +34,53 @@ while (($#)); do
     *) die "unknown option: $1" ;;
   esac
 done
-[[ $PORT != "$LISTEN_PORT" ]] || die "--port must differ from the loopback port $LISTEN_PORT"
-
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 BIN=$ROOT/usr/local/bin/volta-mcp
 HOME_DIR=$ROOT/var/lib/volta-mcp
 UNIT=$ROOT/etc/systemd/system/volta-mcp.service
 BEARER=$HOME_DIR/grok-bearer
+PORT_FILE=$HOME_DIR/serve-port   # the tailnet port this install published, for reruns and --uninstall
 as_user() { runuser -u "$SVC_USER" -- env VOLTA_HOME="$HOME_DIR" "$BIN" "$@"; }
 
 [[ -n $ROOT || $EUID -eq 0 ]] || die 'run with sudo'
-for cmd in bun tailscale docker systemctl curl runuser; do
+# sudo's secure_path usually lacks ~/.bun/bin: fall back to the invoking user's bun.
+BUN=${BUN:-$(command -v bun || true)}
+if [[ -z $BUN && -n ${SUDO_USER:-} ]]; then
+  candidate="$(getent passwd "$SUDO_USER" | cut -d: -f6)/.bun/bin/bun"
+  [[ -x $candidate ]] && BUN=$candidate
+fi
+[[ -n $BUN ]] || die 'bun not found: install it, or run with BUN=/path/to/bun'
+for cmd in tailscale docker systemctl curl runuser; do
   command -v "$cmd" >/dev/null || die "missing $cmd"
 done
 
-if ((UNINSTALL)); then
-  say 'Removing volta-mcp (state in /var/lib/volta-mcp is kept)'
-  run tailscale serve --https="$PORT" off || true
-  run systemctl disable --now volta-mcp || true
-  run rm -f "$UNIT"
-  run systemctl daemon-reload
-  echo "Also revoke its volta-api device: docker exec <api container> bun run cli devices, then cli revoke <id>."
-  exit 0
-fi
+if [[ -z $PORT ]]; then PORT=$(cat "$PORT_FILE" 2>/dev/null || echo 8862); fi
+[[ $PORT =~ ^[0-9]+$ ]] || die "bad port in $PORT_FILE"
+[[ $PORT != "$LISTEN_PORT" ]] || die "--port must differ from the loopback port $LISTEN_PORT"
 
 say 'Checking Tailscale'
-dns=$(tailscale status --json | bun -e 'const j = await Bun.stdin.json(); console.log((j.Self?.DNSName ?? "").replace(/\.$/, ""))')
+dns=$(tailscale status --json | "$BUN" -e 'const j = await Bun.stdin.json(); console.log((j.Self?.DNSName ?? "").replace(/\.$/, ""))')
 [[ $dns == *.ts.net ]] || die 'no MagicDNS name: turn on MagicDNS and HTTPS certificates for the tailnet'
 # Is <dns>:<port> free, already ours, taken by something else, or (never) funnelled?
-serve_state=$(tailscale serve status --json 2>/dev/null | HP="$dns:$PORT" P="$PORT" TARGET="http://127.0.0.1:$LISTEN_PORT" bun -e '
+serve_state=$(tailscale serve status --json 2>/dev/null | HP="$dns:$PORT" P="$PORT" TARGET="http://127.0.0.1:$LISTEN_PORT" "$BUN" -e '
   const text = await Bun.stdin.text();
   const j = text.trim() ? JSON.parse(text) : {};
   const { HP, P, TARGET } = process.env;
   if (j.AllowFunnel?.[HP]) { console.log("funnel"); process.exit(); }
   const web = j.Web?.[HP];
-  if (web) { console.log(Object.values(web.Handlers ?? {}).every(h => h.Proxy === TARGET) ? "ours" : "taken"); process.exit(); }
+  if (web) { const hs = Object.values(web.Handlers ?? {}); console.log(hs.length && hs.every(h => h.Proxy === TARGET) ? "ours" : "taken"); process.exit(); }
   console.log(j.TCP?.[P] ? "taken" : "free");')
+if ((UNINSTALL)); then
+  say 'Removing volta-mcp (state in /var/lib/volta-mcp is kept)'
+  # Only ever remove the serve route if it is the one this install made.
+  if [[ $serve_state == ours ]]; then run tailscale serve --https="$PORT" off; else echo "No volta-mcp route on port $PORT; tailscale serve left as is."; fi
+  run systemctl disable --now volta-mcp || true
+  run rm -f "$UNIT" "$PORT_FILE"
+  run systemctl daemon-reload
+  echo "Also revoke its volta-api device: docker exec <api container> bun run cli devices, then cli revoke <id>."
+  exit 0
+fi
+
 case $serve_state in
   funnel) die "$dns:$PORT is exposed with Funnel; turn that off first (tailscale funnel --https=$PORT off)" ;;
   taken) die "tailscale serve already uses port $PORT for something else; pick another with --port" ;;
@@ -77,8 +88,14 @@ esac
 echo "Tailnet address: https://$dns:$PORT/mcp ($serve_state)"
 
 say 'Building volta-mcp'
-run bash -c "cd '$repo/mcp' && bun install --frozen-lockfile && bun run build"
-run install -D -m 0755 "$repo/mcp/dist/volta-mcp" "$BIN"
+# Compiled straight from the checkout into a temporary directory: no packages
+# to install (it has no runtime dependencies) and nothing written to the checkout.
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+run "$BUN" build --compile "$repo/mcp/src/main.ts" --outfile "$build/volta-mcp" >/dev/null
+# Install beside the target, then rename over it: a running binary is replaced, not rewritten.
+run install -D -m 0755 "$build/volta-mcp" "$BIN.new"
+run mv -f "$BIN.new" "$BIN"
 
 say 'Service account and state directory'
 id -u "$SVC_USER" >/dev/null 2>&1 || run useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$SVC_USER"
@@ -139,13 +156,14 @@ done
 
 say 'Publishing on the tailnet (tailscale serve, not Funnel)'
 [[ $serve_state == ours ]] || tailscale serve --bg --https="$PORT" "http://127.0.0.1:$LISTEN_PORT" >/dev/null
+echo "$PORT" >"$PORT_FILE"
 
 say 'Verifying through the tailnet'
 url="https://$dns:$PORT/mcp"
 anon=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url" || true)
 [[ $anon == 401 ]] || die "expected 401 without a bearer from $url, got $anon"
 hdr=$(umask 077; mktemp)
-trap 'rm -f "$hdr"' EXIT
+trap 'rm -rf "$build" "$hdr"' EXIT
 printf 'Authorization: Bearer %s\n' "$(tr -d '\n' <"$BEARER")" >"$hdr"
 authed=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url" -H @"$hdr" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' || true)

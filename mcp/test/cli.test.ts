@@ -1,6 +1,7 @@
 // Runs the real volta-mcp entrypoint against the loopback fake volta-api.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtemp, readFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PAIRING_CODE, startFakeVolta } from './fake-volta';
@@ -23,7 +24,7 @@ beforeAll(async () => {
   home = join(await mkdtemp(join(tmpdir(), 'volta-mcp-')), 'home');
   await Bun.write(join(home, 'config.env'), `VOLTA_API_URL=${fake.url}\nVOLTA_MCP_LISTEN=127.0.0.1:18870\nVOLTA_MCP_ALLOWED_HOSTS=volta.example.ts.net:8862\n`);
 });
-afterAll(() => fake.stop());
+afterAll(async () => { fake.stop(); await rm(join(home, '..'), { recursive: true, force: true }); });
 
 describe('volta-mcp', () => {
   test('check before pairing exits 3 so the installer knows to pair', async () => {
@@ -49,6 +50,13 @@ describe('volta-mcp', () => {
   test('serve refuses to start without a bearer', async () => {
     const r = await run(['serve']);
     expect([r.code, r.stderr.includes('new-bearer')]).toEqual([1, true]);
+  });
+
+  test('new-bearer leaves no token file when it cannot store the hash', async () => {
+    const file = join(home, 'orphan-bearer');
+    const r = await run(['new-bearer', file], { VOLTA_ENCRYPTION_KEY: 'not-a-key' });
+    expect(r.code).toBe(1);
+    expect(existsSync(file)).toBe(false);
   });
 
   test('new-bearer never overwrites and stores only a hash; serve then answers MCP', async () => {

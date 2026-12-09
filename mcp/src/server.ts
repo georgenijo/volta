@@ -65,13 +65,25 @@ export function createHandler(o: ServerOptions) {
     if (request.method !== 'POST') return json(405, { error: 'method_not_allowed' }, { Allow: 'POST, DELETE' });
 
     const type = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
-    if (type !== 'application/json') return json(415, rpcError(null, -32700, 'Content-Type must be application/json'));
+    if (type !== 'application/json') return json(415, rpcError(null, -32600, 'Content-Type must be application/json'));
     const accept = request.headers.get('accept') ?? '';
     if (!/application\/json|\*\/\*/.test(accept)) return json(406, rpcError(null, -32600, 'Accept must include application/json'));
     const declared = Number(request.headers.get('content-length') ?? '0');
     if (declared > MAX_BODY) return json(413, rpcError(null, -32600, 'Request too large'));
-    const text = await request.text();
-    if (text.length > MAX_BODY) return json(413, rpcError(null, -32600, 'Request too large'));
+    // Read at most MAX_BODY bytes, whatever Content-Length claimed.
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    if (request.body) {
+      const reader = request.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > MAX_BODY) { await reader.cancel(); return json(413, rpcError(null, -32600, 'Request too large')); }
+        chunks.push(value);
+      }
+    }
+    const text = Buffer.concat(chunks).toString('utf8');
 
     let message: unknown;
     try { message = JSON.parse(text); } catch { return json(400, rpcError(null, -32700, 'Parse error')); }

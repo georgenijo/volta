@@ -4,7 +4,7 @@
 // deploy/mcp/install.sh.
 import { randomBytes } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadConfig, settings } from './config';
 import { FileNotifier } from './notify';
@@ -17,7 +17,7 @@ const USAGE = `Usage: volta-mcp <command>
 
   serve                       Run the MCP server (what the systemd unit runs)
   pair <CODE> [--name NAME]   Pair with a code from volta-api's \`bun run cli pair\`
-  new-bearer <out-file>       Mint the bearer Grok Bot sends; only its hash is kept
+  new-bearer <out-file>       Mint the bearer Grok Bot sends (0600 file; the server keeps its hash)
   check                       Read the car's status through volta-api once
 
 Settings: $VOLTA_HOME/config.env (see mcp/README.md).`;
@@ -88,10 +88,16 @@ async function main(argv: string[]) {
       const s = settings(process.env);
       const bearer = randomBytes(32).toString('base64url');
       const file = await open(args[0], 'wx', 0o600); // never overwrites
-      try { await file.writeFile(bearer + '\n'); } finally { await file.close(); }
-      const st = await store(s.VOLTA_HOME!, s.VOLTA_ENCRYPTION_KEY, true);
-      await st.save({ ...await st.load(), bearerSha256: sha256Hex(bearer) });
-      return console.log(`Bearer written to ${args[0]}; only its hash is stored. Restart volta-mcp to apply.`);
+      try {
+        try { await file.writeFile(bearer + '\n'); } finally { await file.close(); }
+        const st = await store(s.VOLTA_HOME!, s.VOLTA_ENCRYPTION_KEY, true);
+        await st.save({ ...await st.load(), bearerSha256: sha256Hex(bearer) });
+      } catch (error) {
+        // Never leave a token file whose hash the server doesn't have.
+        await unlink(args[0]).catch(() => {});
+        throw error;
+      }
+      return console.log(`Bearer written to ${args[0]} (0600); the server stores only its hash. Restart volta-mcp to apply.`);
     }
     case 'check': {
       const { tools } = await build();

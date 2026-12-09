@@ -10,7 +10,14 @@ export type HistorySpec = {
   route: string;
   query(args: Record<string, unknown>, timeZone: string): Record<string, string>;
   shape?(body: unknown): unknown;
+  // Output keys passed through, at any depth. Everything else is dropped, so a
+  // field volta-api adds later never reaches the agent until it is listed here.
+  fields: string[];
+  // Added only when location sharing is on.
+  locationFields?: string[];
 };
+
+const PAGE = ['items', 'nextCursor', 'id', 'start', 'end', 'source'];
 
 const vehicleId = { vehicle_id: { type: 'integer', minimum: 1 } };
 const schema = (properties: Record<string, unknown> = {}) => ({ type: 'object', properties: { ...vehicleId, ...properties }, additionalProperties: false });
@@ -53,22 +60,28 @@ export const HISTORY: HistorySpec[] = [
     description: 'Distance, drives, charges, energy used and added, efficiency and charging cost for today, the last 7 days or the last 30 days.',
     inputSchema: schema({ range: { type: 'string', enum: ['today', '7d', '30d'], default: '7d' } }),
     route: 'summary',
+    fields: ['range', 'periodStart', 'periodEnd', 'timeZone', 'distanceKm', 'driveCount', 'chargeCount', 'energyUsedKwh', 'efficiencyWhPerKm', 'energyAddedKwh', 'chargeCost', 'currency'],
     query: (a, tz) => { only(a, ['range']); return { range: choice(a, 'range', ['today', '7d', '30d'], '7d'), tz }; },
   },
   {
     name: 'get_recent_drives', title: 'Recent drives',
     description: 'Finished drives, newest first: distance, duration, battery used, efficiency (Wh/km), speeds.',
     inputSchema: pageSchema, route: 'drives', query: page,
+    fields: [...PAGE, 'distanceKm', 'durationMin', 'drivingMin', 'startBatteryLevel', 'endBatteryLevel', 'energyUsedKwh', 'efficiencyWhPerKm', 'ratedWhPerKm', 'regenKwh', 'maxSpeedKph', 'avgSpeedKph', 'outsideTempAvgC'],
+    locationFields: ['startAddress', 'endAddress', 'startCity', 'endCity', 'startLatitude', 'startLongitude', 'endLatitude', 'endLongitude'],
   },
   {
     name: 'get_recent_charges', title: 'Recent charging sessions',
     description: 'Charging sessions, newest first: energy added, battery levels, peak power, fast charger, cost.',
     inputSchema: pageSchema, route: 'charges', query: page,
+    fields: [...PAGE, 'energyAddedKwh', 'energyUsedKwh', 'energyFromGridKwh', 'startBatteryLevel', 'endBatteryLevel', 'durationMin', 'maxPowerKw', 'avgPowerKw', 'fastCharger', 'fastChargerBrand', 'cost', 'currency', 'outsideTempAvgC'],
+    locationFields: ['address', 'placeName', 'city', 'street', 'latitude', 'longitude'],
   },
   {
     name: 'get_battery_health', title: 'Battery health',
     description: 'Estimated battery capacity and health percent, rated range at 100%, and average idle drain.',
     inputSchema: schema(), route: 'battery',
+    fields: ['capacityNewKwh', 'capacityNowKwh', 'healthPercent', 'ratedRangeAt100Km', 'avgIdleDrainPctPerDay', 'history', 'date', 'capacityKwh'],
     query: a => { only(a, []); return {}; },
     // The full history can be long; the latest 24 points are enough to talk about a trend.
     shape: body => {
@@ -80,6 +93,7 @@ export const HISTORY: HistorySpec[] = [
     name: 'get_records', title: 'Personal records',
     description: 'Longest drive, most efficient drive, biggest day, longest streak, biggest and fastest charge.',
     inputSchema: schema(), route: 'records',
+    fields: ['timeZone', 'driveCount', 'chargeCount', 'firstDriveAt', 'drives', 'longestKm', 'longestMin', 'mostEfficientWhPerKm', 'efficiencyDrives', 'days', 'mostDistanceKm', 'longestStreak', 'charges', 'mostEnergyKwh', 'highestPowerKw', 'id', 'start', 'value', 'day', 'firstDay', 'lastDay'],
     query: (a, tz) => { only(a, []); return { tz }; },
   },
   {
@@ -87,22 +101,20 @@ export const HISTORY: HistorySpec[] = [
     description: 'Distance, drive count and energy used per day, week or month.',
     inputSchema: schema({ bucket: { type: 'string', enum: ['day', 'week', 'month'], default: 'month' } }),
     route: 'mileage',
+    fields: ['start', 'distanceKm', 'driveCount', 'energyUsedKwh'],
     query: a => { only(a, ['bucket']); return { bucket: choice(a, 'bucket', ['day', 'week', 'month'], 'month') }; },
   },
 ];
 
-// Keys that place the car somewhere. Removed from every history result unless
-// location sharing is on; route paths are always removed.
-const LOCATION_KEYS = new Set(['address', 'startAddress', 'endAddress', 'placeName', 'latitude', 'longitude', 'city', 'street', 'location']);
-const ALWAYS_DROP = new Set(['path']);
-
-export function redact(value: unknown, shareLocation: boolean): unknown {
-  if (Array.isArray(value)) return value.map(v => redact(v, shareLocation));
+// Keeps only allowed keys, at every depth.
+export function pick(value: unknown, allowed: Set<string>): unknown {
+  if (Array.isArray(value)) return value.map(v => pick(v, allowed));
   if (value === null || typeof value !== 'object') return value;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (ALWAYS_DROP.has(k) || (!shareLocation && LOCATION_KEYS.has(k))) continue;
-    out[k] = redact(v, shareLocation);
-  }
+  for (const [k, v] of Object.entries(value)) if (allowed.has(k)) out[k] = pick(v, allowed);
   return out;
+}
+
+export function allowedFields(spec: HistorySpec, shareLocation: boolean) {
+  return new Set([...spec.fields, ...(shareLocation ? spec.locationFields ?? [] : [])]);
 }

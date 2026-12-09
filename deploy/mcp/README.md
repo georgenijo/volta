@@ -10,7 +10,7 @@ unless you turn it on.
 From a checkout of `main` on the machine that runs volta-api:
 
 ```sh
-sudo deploy/mcp/install.sh            # add --port N to use a port other than 8862
+sudo deploy/mcp/install.sh            # add --port N to use a port other than 8862 (remembered)
 ```
 
 It builds and installs `volta-mcp` and pairs it with volta-api automatically.
@@ -20,7 +20,8 @@ the tailnet URL and prints what to paste into Grok Bot.
 
 - **Rerunning:** safe. Finished steps are kept.
 - **Preview:** `--dry-run` shows the plan without changing anything.
-- **Remove:** `--uninstall`.
+- **Remove:** `--uninstall` (no `--port` needed; it removes only its own
+  `tailscale serve` route).
 
 ## 2. In Tailscale and Grok Bot (about 5 minutes)
 

@@ -1,5 +1,5 @@
 import { COMMANDS, Confirmations, InvalidArguments, RateLimit, enabledCommands, type CommandSpec, type ConfirmationMode, type Notifier } from './commands';
-import { HISTORY, redact } from './history';
+import { HISTORY, allowedFields, pick } from './history';
 import { UpstreamError, type VoltaApi, type VehicleStatus } from './volta';
 
 export type ToolResult = { content: { type: 'text'; text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -47,6 +47,7 @@ function ageSeconds(at: string | null, now: number) {
 export class Tools {
   private readonly confirmations: Confirmations;
   private readonly limit: RateLimit;
+  private readonly requests: RateLimit;
   private readonly commands: Map<string, CommandSpec>;
 
   constructor(private readonly o: ToolsOptions) {
@@ -56,6 +57,8 @@ export class Tools {
     for (const name of o.highRisk) if (!COMMANDS.some(c => c.tool === name && c.tier === 'high')) throw new Error(`Unknown high-risk command: ${name}`);
     this.confirmations = new Confirmations({ ttlMs: 120_000, maxPending: 5, maxAttempts: 3, now: o.now });
     this.limit = new RateLimit(o.commandsPerMinute ?? 6, o.now);
+    // Command requests (each may send the owner a code): 10 per 10 minutes.
+    this.requests = new RateLimit(10, o.now, 10 * 60_000);
     this.commands = new Map(o.commandsEnabled ? enabledCommands(o.highRisk).map(c => [c.tool, c]) : []);
   }
 
@@ -169,7 +172,7 @@ export class Tools {
     const query = h.query(args, this.o.timeZone ?? 'UTC');
     const id = await this.vehicle(args);
     const body = await this.o.api.read(`/v1/vehicles/${id}/${h.route}`, query);
-    const shaped = redact(h.shape ? h.shape(body) : body, this.o.shareLocation);
+    const shaped = pick(h.shape ? h.shape(body) : body, allowedFields(h, this.o.shareLocation));
     return result(Array.isArray(shaped) ? { vehicleId: id, items: shaped } : { vehicleId: id, ...shaped as Record<string, unknown> });
   }
 
@@ -186,6 +189,7 @@ export class Tools {
     const params = spec.params(args);
     const vehicleId = await this.vehicle(args);
     const mode = this.modeFor(spec);
+    if (!this.requests.take()) return failure('rate_limited', 'Too many command requests; try again in a few minutes.', { retryAfterSeconds: 600 });
     const { item, code } = this.confirmations.create(vehicleId, spec, params, mode);
     if (code) {
       try {
@@ -219,6 +223,7 @@ export class Tools {
         in_progress: 'This command is already being sent.',
         wrong_code: 'That code is wrong. Ask the user to read it again.',
         too_many_attempts: 'Too many wrong codes; the command was discarded.',
+        locked_out: 'Too many wrong approval codes recently; try again in 15 minutes.',
       };
       return failure(claim.reason, messages[claim.reason] ?? 'Refused');
     }
@@ -245,6 +250,7 @@ export class Tools {
   }
 
   private cancel(args: Record<string, unknown>) {
+    for (const key of Object.keys(args)) if (key !== 'confirmation_id') throw new InvalidArguments(`Unexpected argument: ${key}`);
     const id = args.confirmation_id;
     if (typeof id !== 'string') throw new InvalidArguments('confirmation_id is required');
     const done = this.confirmations.cancel(id);

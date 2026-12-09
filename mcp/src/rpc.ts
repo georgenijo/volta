@@ -1,4 +1,4 @@
-// MCP JSON-RPC handling shared by the stdio and Streamable HTTP transports.
+// MCP JSON-RPC handling for the Streamable HTTP transport.
 import type { Tools } from './tools';
 
 export const SUPPORTED_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -44,4 +44,3 @@ export async function dispatch(m: Json, tools: Tools): Promise<Json> {
   }
 }
 
-export const isRequest = (m: Json) => ('id' in m) && (typeof m.id === 'string' || typeof m.id === 'number') && typeof m.method === 'string';

@@ -1,6 +1,7 @@
 // Credentials at rest: one AES-256-GCM sealed JSON file, written atomically
-// with 0600 permissions inside a 0700 directory. The key comes from the
-// environment (base64 of 32 random bytes) and never touches the data directory.
+// with 0600 permissions inside a 0700 directory. The key (base64 of 32 random
+// bytes) comes from VOLTA_ENCRYPTION_KEY or a separate 0600 key file; see
+// loadKey for what that does and does not protect.
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmod, mkdir, open, readFile, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -17,7 +18,7 @@ const AAD = Buffer.from('volta-mcp-state:v1');
 
 export function parseKey(base64: string | undefined): Buffer {
   const key = Buffer.from(base64 ?? '', 'base64');
-  if (key.length !== 32) throw new Error('VOLTA_MCP_ENCRYPTION_KEY must be base64 of exactly 32 bytes');
+  if (key.length !== 32) throw new Error('VOLTA_ENCRYPTION_KEY or the key file must hold base64 of exactly 32 bytes');
   return key;
 }
 

@@ -2,7 +2,7 @@
 // tailscale/docker/systemctl/runuser/useradd/id/chown commands, the fake
 // volta-api for pairing, and curl's tailnet URL routed to the local service.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -74,6 +74,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await Bun.spawn(['bash', join(bin, 'systemctl'), 'disable', '--now', 'volta-mcp'], { env: { ...process.env, STUB_STATE: state } }).exited;
   fake.stop();
+  await rm(base, { recursive: true, force: true });
 });
 
 describe('install.sh', () => {
@@ -103,6 +104,7 @@ describe('install.sh', () => {
     expect(existsSync(join(root(), 'etc/systemd/system/volta-mcp.service'))).toBe(true);
     expect(r.log).toContain(`tailscale serve --bg --https=8862 http://127.0.0.1:${LISTEN}`);
     expect(r.log).not.toContain('funnel');
+    expect(await readFile(join(home, 'serve-port'), 'utf8')).toBe('8862\n');
   }, 60_000);
 
   test('second run keeps the pairing, bearer and serve route', async () => {
@@ -126,10 +128,34 @@ describe('install.sh', () => {
     await writeFile(join(state, 'serve.json'), saved);
   }, 60_000);
 
-  test('uninstall stops the service, removes the unit and the serve route', async () => {
+  test('a rerun without --port reuses the recorded port, and --port moves it', async () => {
+    const moved = await install(join(base, 'moved'), ['--port', '8870']);
+    expect(moved.code, moved.out).toBe(0);
+    expect(moved.out).toContain(`https://${DNS}:8870/mcp`);
+    expect(await readFile(join(base, 'moved/var/lib/volta-mcp/serve-port'), 'utf8')).toBe('8870\n');
+    const again = await install(join(base, 'moved'), ['--dry-run']);
+    expect(again.out).toContain(`https://${DNS}:8870/mcp (ours)`);
+    // Hand the serve route back to the main install for the tests below.
+    expect((await install(join(base, 'moved'), ['--uninstall'])).code).toBe(0);
+    expect((await install(root())).code).toBe(0);
+  }, 120_000);
+
+  test('uninstall leaves a serve route that is not ours', async () => {
+    const saved = await readFile(join(state, 'serve.json'), 'utf8');
+    const foreign = JSON.stringify({ TCP: { 8862: { HTTPS: true } }, Web: { [`${DNS}:8862`]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:9999' } } } } });
+    await writeFile(join(state, 'serve.json'), foreign);
+    const r = await install(join(base, 'other'), ['--uninstall']);
+    expect([r.code, r.out.includes('left as is')]).toEqual([0, true]);
+    expect(await readFile(join(state, 'serve.json'), 'utf8')).toBe(foreign);
+    await writeFile(join(state, 'serve.json'), saved);
+  }, 60_000);
+
+  test('uninstall (no --port needed) stops the service, removes the unit, port file and serve route', async () => {
     const r = await install(root(), ['--uninstall']);
     expect(r.code).toBe(0);
     expect(existsSync(join(root(), 'etc/systemd/system/volta-mcp.service'))).toBe(false);
+    expect(existsSync(join(root(), 'var/lib/volta-mcp/serve-port'))).toBe(false);
+    expect(existsSync(join(root(), 'var/lib/volta-mcp/grok-bearer'))).toBe(true); // state is kept
     expect(existsSync(join(state, 'serve.json'))).toBe(false);
     expect(existsSync(join(state, 'pid'))).toBe(false);
   }, 60_000);

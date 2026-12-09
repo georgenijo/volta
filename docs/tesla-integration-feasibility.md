@@ -213,9 +213,12 @@ The prototype borrows the second repo's good ideas.
   - history: activity summary, recent drives and charges, battery health,
     records, mileage.
 
-  Addresses, place names and coordinates are removed unless location sharing
-  is on; drive routes are always removed. Command tools exist but are off.
-  Unlock, trunk, frunk and remote start are disabled by default.
+  Each history tool returns only an allowlist of fields, so a new volta-api
+  field stays out until it is added on purpose. Addresses, place names and
+  coordinates are kept only when location sharing is on; drive routes never
+  are. Command tools exist but are off. `send_destination` and `remote_start`
+  are never offered until volta-api has those commands (stage 2). Unlock, the
+  trunks and remote start are disabled by default even then.
 - **[`deploy/mcp/install.sh`](../deploy/mcp/README.md):** the one-command
   setup on the server. It is idempotent, has `--dry-run` and `--uninstall`, and:
   - builds and installs the binary;
@@ -224,21 +227,26 @@ The prototype borrows the second repo's good ideas.
   - creates Grok Bot's bearer;
   - installs and starts a hardened systemd unit;
   - publishes it with `tailscale serve`, refusing a port already in use and
-    any Funnel;
+    any Funnel, and records the port so reruns and `--uninstall` find it;
+    uninstall only removes a route that points at volta-mcp;
   - verifies through the tailnet URL: 401 without the bearer, 200 with it.
 - **Security:**
   - loopback-only listener;
-  - bearer checked against a stored hash;
+  - bearer checked against a stored hash (the token file itself stays on
+    the server, 0600, for pasting into Grok Bot);
+  - request bodies capped at 64 KB; command requests rate-limited, and five
+    wrong approval codes lock out commands for 15 minutes;
   - Host and Origin allowlists;
   - device token encrypted at rest (AES-256-GCM, atomic writes, 0600);
   - the audit log never holds destinations, coordinates, codes or VINs.
 
 **Verified locally:**
-- `bun test`: 64 tests against a loopback fake volta-api with synthetic
+- `bun test`: 68 tests against a loopback fake volta-api with synthetic
   fixtures. They include the real binary's commands and serving MCP.
 - **`install.sh` run end to end** with stub `tailscale`, `docker`, `systemctl`
   and `runuser`. Covered: first run, rerun (no re-pairing, bearer kept), port
-  conflict, Funnel refusal, dry run and uninstall.
+  conflict, Funnel refusal, dry run, a recorded custom port, uninstall without
+  `--port`, and uninstall leaving someone else's route alone.
 - `tsc --noEmit` and `shellcheck`.
 - The **official MCP TypeScript SDK client (1.32.2)** against the server.
 

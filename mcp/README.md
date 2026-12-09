@@ -27,12 +27,14 @@ Background and plan: [docs/tesla-integration-feasibility.md](../docs/tesla-integ
 | `get_records` / `get_mileage` | Personal bests; distance per day, week or month |
 | `get_vehicle_location` | Only with `VOLTA_SHARE_LOCATION=true` |
 
-Addresses, place names and coordinates are removed from every result unless
-location sharing is on, and drive routes are always removed. Whatever a tool
-returns goes to xAI.
+Each history tool returns only a fixed list of fields, so anything new
+volta-api adds stays out until it is listed. Addresses, place names and
+coordinates are kept only when location sharing is on, and drive routes never
+are. Whatever a tool returns goes to xAI.
 
-Vehicle commands exist in the code but are off: lock, climate, charging, charge
-limit and send destination. They would need stage 2 in the plan, and
+Vehicle commands exist in the code but are off: lock, climate, charging and
+charge limit. Send destination and remote start are never offered until
+volta-api has those commands (stage 2 in the plan). Commands would also need
 out-of-band approval codes. Unlock, the trunks and remote start are disabled by
 default even then.
 
@@ -44,14 +46,19 @@ default even then.
   - the service runs as its own unprivileged user.
 - **Requests:**
   - a bearer token is required, compared in constant time against a stored
-    SHA-256 hash;
+    SHA-256 hash. The token itself stays in `/var/lib/volta-mcp/grok-bearer`
+    (0600, root and the service user only) so you can paste it into Grok Bot;
   - `Host` and `Origin` are checked against allowlists, to block DNS rebinding;
-  - requests are capped at 64 KB, batching is refused, and sessions are capped.
+  - requests are capped at 64 KB, batching is refused, and sessions are capped;
+  - command requests are rate-limited, and five wrong approval codes lock out
+    commands for 15 minutes.
 - **Credentials:** the volta-api device token and the bearer hash are stored
   in `state.enc`:
   - sealed with AES-256-GCM, written atomically;
   - 0600 files in a 0700 directory;
-  - the key is in a separate 0600 `key` file, or in `VOLTA_ENCRYPTION_KEY`.
+  - the key is in a 0600 `key` file beside it, or in `VOLTA_ENCRYPTION_KEY`.
+    The key file keeps a copied or backed-up `state.enc` unreadable on its
+    own; it does not protect against someone who can read the whole directory.
 - **Audit log:** `audit.jsonl` never records destinations, coordinates, codes,
   tokens or VINs.
 - **Dependencies:** none at runtime. The MCP subset (initialize, ping,
