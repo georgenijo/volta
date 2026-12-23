@@ -322,8 +322,11 @@ func historyEnvelope(root map[string]any) (list any, response map[string]any, er
 
 // repeatedEnvelopeField reports a reply that names response, data or
 // totalResults twice in the root or in response. Decoding into a map keeps only
-// the last one, which could turn a full page into a valid empty one.
-func repeatedEnvelopeField(body []byte) bool {
+// the last one, which could turn a full page into a valid empty one. Only those
+// two objects are inspected; nothing below them is part of the envelope.
+func repeatedEnvelopeField(body []byte) bool { return repeatedField(body, true) }
+
+func repeatedField(body []byte, root bool) bool {
 	d := json.NewDecoder(bytes.NewReader(body))
 	if t, err := d.Token(); err != nil || t != json.Delim('{') {
 		return false // not an object: the caller has already judged its type
@@ -340,7 +343,7 @@ func repeatedEnvelopeField(body []byte) bool {
 		}
 		switch k, _ := name.(string); k {
 		case "response", "data", "totalResults":
-			if seen[k] || k == "response" && repeatedEnvelopeField(v) {
+			if seen[k] || root && k == "response" && repeatedField(v, false) {
 				return true
 			}
 			seen[k] = true

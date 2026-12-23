@@ -270,6 +270,11 @@ func TestHistoryReadsUnwrappedReply(t *testing.T) {
 	if strings.Contains(f.logs.String(), "history_unreadable") {
 		t.Fatal("a readable reply was logged as unreadable")
 	}
+	// Repeats below the envelope are not the envelope's.
+	nested := `{"response":{"data":[` + historySessionJSON(11) + `],"response":{"data":[],"data":null}}}`
+	if p, err := parseHistory([]byte(nested), 10); err != nil || len(p.Sessions) != 1 {
+		t.Fatal("ignored nested object changed the page", p, err)
+	}
 	many := []string{}
 	for i := 1; i <= 11; i++ {
 		many = append(many, historySessionJSON(i))
