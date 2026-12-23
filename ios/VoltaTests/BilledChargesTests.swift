@@ -77,6 +77,32 @@ import XCTest
         XCTAssertEqual(model.sessions.map(\.id), ["undated", "older"])
     }
 
+    func testBillsAreJudgedOnlyAgainstDatesTheirEvidenceCovers() async {
+        let model = BilledChargesModel(), key = HistoryLoadKey(range: .sevenDays, vehicleID: 1), bills = [bill("a", at: 165)]
+        func since(_ minutes: Double) -> DateRange { DateRange(from: noon.addingTimeInterval(minutes * 60), to: nil) }
+        XCTAssertFalse(model.covers(AnyHashable(key), range: since(0)))
+        await model.load(key: key, range: since(0), now: noon, fetch: { _ in Page(items: bills, nextCursor: nil) }, charges: none)
+        XCTAssertTrue(model.covers(AnyHashable(key), range: since(0)))
+        XCTAssertTrue(model.covers(AnyHashable(key), range: since(60)))
+        // The list was refreshed 2.5 hours on, and its bills failed to load: a
+        // charge recorded from 2:00 to 3:00 is now in neither list nor evidence.
+        await model.load(key: key, range: since(150), now: noon, fetch: { _ in throw VoltaError.notFound }, charges: none)
+        XCTAssertFalse(model.covers(AnyHashable(key), range: since(150)))
+        await model.load(key: key, range: since(150), now: noon, fetch: { _ in Page(items: bills, nextCursor: nil) }, charges: none)
+        XCTAssertTrue(model.covers(AnyHashable(key), range: since(150)))
+        XCTAssertFalse(model.covers(AnyHashable(HistoryLoadKey(range: .sevenDays, vehicleID: 2)), range: since(150)))
+        XCTAssertFalse(model.covers(AnyHashable(key), range: all))
+        XCTAssertFalse(model.covers(nil, range: since(150)))
+    }
+
+    func testABillThatMovesBetweenPagesIsKeptOnce() async {
+        let first = [bill("moved", at: 100), bill("b", at: 50)], second = [bill("moved", at: 10), bill("c", at: 0)]
+        let model = BilledChargesModel()
+        await model.load(key: HistoryLoadKey(range: .all, vehicleID: 1), range: all, now: noon,
+                         fetch: { cursor in cursor == nil ? Page(items: first, nextCursor: "1") : Page(items: second, nextCursor: nil) }, charges: none)
+        XCTAssertEqual(model.sessions, [first[1]] + second)
+    }
+
     func testEntriesAreNewestFirst() {
         let missed = ChargeEntry.unrecorded([bill("b", at: 100)], recorded: [], hasMore: false, range: all)
         let charges = [recorded(1, at: 200, lasting: 10), recorded(2, at: 0, lasting: 10)]

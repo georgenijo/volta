@@ -118,7 +118,7 @@ struct ChargingHistoryView: View {
 
     /// Billed sessions the loaded list would otherwise miss.
     private var unrecorded: [ChargeEntry] {
-        guard let key = billed.key, feed.key == AnyHashable(key) else { return [] }
+        guard billed.covers(feed.key, range: feed.range) else { return [] }
         return ChargeEntry.unrecorded(billed.sessions, recorded: feed.items, nearby: billed.nearby, hasMore: feed.hasMore, range: feed.range)
     }
 

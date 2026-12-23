@@ -72,15 +72,29 @@ final class BilledChargesModel {
     private(set) var sessions: [BilledCharge] = []
     /// Recorded sessions around the range's edges (see `ChargeEntry.unrecorded`).
     private(set) var nearby: [ChargeSummary] = []
-    /// The list `sessions` and `nearby` were read for; they mean nothing in another.
+    /// The list and dates `sessions` and `nearby` were read for.
     private(set) var key: HistoryLoadKey?
+    private var range = DateRange(from: nil, to: nil)
     private var loadedAt: Date?
     private var generation = 0
+    /// Whether these bills can be judged against a list loaded for `list`. A
+    /// relative range moves with the clock: once a refreshed list starts later
+    /// than `nearby` reaches (its own bills failed to load), a recorded charge
+    /// may be in neither, and its bill would look missed.
+    func covers(_ listKey: AnyHashable?, range list: DateRange) -> Bool {
+        guard let key, listKey == AnyHashable(key), list.to == range.to else { return false }
+        guard let from = range.from, let listFrom = list.from else { return list.from == range.from }
+        return listFrom <= from.addingTimeInterval(Self.inside)
+    }
+
+    /// How far inside the range's start `nearby` reaches.
+    private static let inside: TimeInterval = 3600
+
     /// Where a recorded session that crosses the range's edge starts: up to two
     /// days before it (and a little inside, as a relative range moves with the
     /// clock), or up to a day after it when recording joined late.
     static func edges(of range: DateRange) -> [DateRange] {
-        [range.from.map { DateRange(from: $0.addingTimeInterval(-2 * 86_400), to: $0.addingTimeInterval(3600)) },
+        [range.from.map { DateRange(from: $0.addingTimeInterval(-2 * 86_400), to: $0.addingTimeInterval(inside)) },
          range.to.map { DateRange(from: $0, to: $0.addingTimeInterval(86_400)) }].compactMap { $0 }
     }
 
@@ -94,7 +108,7 @@ final class BilledChargesModel {
         await load(key: newKey, range: range, now: now, fetch: fetch, charges: charges)
     }
 
-    func load(key newKey: HistoryLoadKey, range: DateRange, now: Date = .now, fetch: Fetch,
+    func load(key newKey: HistoryLoadKey, range newRange: DateRange, now: Date = .now, fetch: Fetch,
               charges: HistoryFeed<ChargeSummary>.Fetch) async {
         generation += 1
         let token = generation
@@ -103,20 +117,24 @@ final class BilledChargesModel {
         do {
             for _ in 0..<Self.maxPages {
                 let page = try await fetch(cursor)
+                // A bill corrected between two pages can move and come back: keep the later copy.
+                let ids = Set(page.items.map(\.id))
+                found.removeAll { ids.contains($0.id) }
                 found += page.items
                 cursor = page.nextCursor
                 // A session without a start sorts by its end, so it says nothing about the rest.
-                let passed = page.items.last?.startedAt.map { $0 < range.from ?? .distantPast } ?? false
+                let passed = page.items.last?.startedAt.map { $0 < newRange.from ?? .distantPast } ?? false
                 if cursor == nil || passed { break }
             }
             if !found.isEmpty {
-                for edge in Self.edges(of: range) { edges += try await charges(edge, nil).items }
+                for edge in Self.edges(of: newRange) { edges += try await charges(edge, nil).items }
             }
         } catch { return }
         guard token == generation else { return }
         sessions = found
         nearby = edges
         key = newKey
+        range = newRange
         loadedAt = now
     }
 }
