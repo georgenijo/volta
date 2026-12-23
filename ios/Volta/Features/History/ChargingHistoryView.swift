@@ -116,9 +116,15 @@ struct ChargingHistoryView: View {
         feed.items.filter { filter.matches($0) && $0.matches(query: query) }
     }
 
-    /// Billed sessions the list would otherwise miss, under the same filter and search.
-    private var missed: [ChargeEntry] {
-        ChargeEntry.unrecorded(billed.sessions, recorded: feed.items, hasMore: feed.hasMore, range: feed.range).filter {
+    /// Billed sessions the loaded list would otherwise miss.
+    private var unrecorded: [ChargeEntry] {
+        guard let key = billed.key, feed.key == AnyHashable(key) else { return [] }
+        return ChargeEntry.unrecorded(billed.sessions, recorded: feed.items, nearby: billed.nearby, hasMore: feed.hasMore, range: feed.range)
+    }
+
+    /// Those that pass the same filter and search as the recorded sessions.
+    private func matching(_ entries: [ChargeEntry]) -> [ChargeEntry] {
+        entries.filter {
             guard case .billed(let charge, _) = $0 else { return false }
             return filter.matches(charge) && charge.matches(query: query)
         }
@@ -253,9 +259,9 @@ struct ChargingHistoryView: View {
 
     /// Loads the list unless it already holds this range and vehicle.
     private func load() async {
-        let key = loadKey, dates = range.dateRange(), bills = billed, fetchBills = fetchBilled
-        async let missed: Void = bills.loadIfNeeded(key: key, range: dates, fetch: fetchBills)
-        await feed.loadIfNeeded(key: key, range: dates, fetch: fetch)
+        let key = loadKey, dates = range.dateRange(), bills = billed, fetchBills = fetchBilled, fetchCharges = fetch
+        async let missed: Void = bills.loadIfNeeded(key: key, range: dates, fetch: fetchBills, charges: fetchCharges)
+        await feed.loadIfNeeded(key: key, range: dates, fetch: fetchCharges)
         await missed
     }
 
@@ -283,8 +289,8 @@ struct ChargingHistoryView: View {
                 .padding(.top, searchHeight)
                 .safeAreaInset(edge: .top, spacing: 0) { inlineTitle }
         case .loaded:
-            let missed = missed
-            if feed.items.isEmpty && missed.isEmpty {
+            let unrecorded = unrecorded, missed = matching(unrecorded)
+            if feed.items.isEmpty && unrecorded.isEmpty {
                 EmptyState(systemImage: "bolt.slash",
                            title: range.emptyPhrase.map { "No charges \($0)" } ?? "No charges yet",
                            message: range == .all
@@ -391,9 +397,9 @@ struct ChargingHistoryView: View {
     /// Pull to refresh: the list, Tesla's bills and the month's recap together; the haptic
     /// plays only when the list came back.
     private func refresh() async {
-        let source = dataSource, vid = vehicleID, model = recap, bills = billed, key = loadKey, dates = range.dateRange(), fetchBills = fetchBilled
+        let source = dataSource, vid = vehicleID, model = recap, bills = billed, key = loadKey, dates = range.dateRange(), fetchBills = fetchBilled, fetchCharges = fetch
         async let month = model.load(source: source, vehicleID: vid)
-        async let missed: Void = bills.load(key: key, range: dates, fetch: fetchBills)
+        async let missed: Void = bills.load(key: key, range: dates, fetch: fetchBills, charges: fetchCharges)
         await reload()
         _ = await month
         await missed

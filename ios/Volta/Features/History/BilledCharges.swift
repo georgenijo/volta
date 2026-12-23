@@ -31,16 +31,20 @@ enum ChargeEntry: Identifiable, Hashable {
     /// trace of a charge made while the server was offline; any other billed
     /// session is already in the list, so overlapping one hides it.
     ///
+    /// `nearby` holds recorded sessions just outside the range, so a charge that
+    /// crosses its edge still hides its bill.
+    ///
     /// While older recorded pages are still to load, only bills newer than the
     /// oldest loaded session are judged: an earlier one may have a counterpart
     /// on the next page.
-    static func unrecorded(_ billed: [BilledCharge], recorded: [ChargeSummary], hasMore: Bool, range: DateRange) -> [ChargeEntry] {
+    static func unrecorded(_ billed: [BilledCharge], recorded: [ChargeSummary], nearby: [ChargeSummary] = [],
+                           hasMore: Bool, range: DateRange) -> [ChargeEntry] {
         let oldest = hasMore ? recorded.map(\.start).min() ?? .distantFuture : .distantPast
         return billed.compactMap { bill in
             guard let start = bill.startedAt, start > oldest,
-                  range.from.map({ start >= $0 }) ?? true, range.to.map({ start <= $0 }) ?? true else { return nil }
+                  range.from.map({ start >= $0 }) ?? true, range.to.map({ start < $0 }) ?? true else { return nil }
             let end = max(start, bill.endedAt ?? start)
-            let known = recorded.contains { charge in
+            let known = (recorded + nearby).contains { charge in
                 // An open session counts for as long as it has run so far.
                 let recordedEnd = charge.end ?? charge.start.addingTimeInterval(charge.durationMin * 60)
                 return charge.start <= end && recordedEnd >= start
@@ -66,37 +70,53 @@ final class BilledChargesModel {
     typealias Fetch = @Sendable (String?) async throws -> Page<BilledCharge>
 
     private(set) var sessions: [BilledCharge] = []
-    private var key: HistoryLoadKey?
+    /// Recorded sessions around the range's edges (see `ChargeEntry.unrecorded`).
+    private(set) var nearby: [ChargeSummary] = []
+    /// The list `sessions` and `nearby` were read for; they mean nothing in another.
+    private(set) var key: HistoryLoadKey?
     private var loadedAt: Date?
     private var generation = 0
+    /// Where a recorded session that crosses the range's edge starts: up to two
+    /// days before it (and a little inside, as a relative range moves with the
+    /// clock), or up to a day after it when recording joined late.
+    static func edges(of range: DateRange) -> [DateRange] {
+        [range.from.map { DateRange(from: $0.addingTimeInterval(-2 * 86_400), to: $0.addingTimeInterval(3600)) },
+         range.to.map { DateRange(from: $0, to: $0.addingTimeInterval(86_400)) }].compactMap { $0 }
+    }
+
     /// At most 500 sessions; the newest come first.
     private static let maxPages = 10
 
     /// Loads unless this list was read within the last minute.
-    func loadIfNeeded(key newKey: HistoryLoadKey, range: DateRange, now: Date = .now, fetch: Fetch) async {
+    func loadIfNeeded(key newKey: HistoryLoadKey, range: DateRange, now: Date = .now, fetch: Fetch,
+                      charges: HistoryFeed<ChargeSummary>.Fetch) async {
         if newKey == key, let loadedAt, now.timeIntervalSince(loadedAt) < 60 { return }
-        await load(key: newKey, range: range, now: now, fetch: fetch)
+        await load(key: newKey, range: range, now: now, fetch: fetch, charges: charges)
     }
 
-    func load(key newKey: HistoryLoadKey, range: DateRange, now: Date = .now, fetch: Fetch) async {
+    func load(key newKey: HistoryLoadKey, range: DateRange, now: Date = .now, fetch: Fetch,
+              charges: HistoryFeed<ChargeSummary>.Fetch) async {
         generation += 1
         let token = generation
-        // Another car's bills must never show, not even while loading.
-        if newKey.vehicleID != key?.vehicleID { sessions = [] }
-        key = newKey
         loadedAt = nil
-        var found: [BilledCharge] = [], cursor: String?
+        var found: [BilledCharge] = [], edges: [ChargeSummary] = [], cursor: String?
         do {
             for _ in 0..<Self.maxPages {
                 let page = try await fetch(cursor)
                 found += page.items
                 cursor = page.nextCursor
-                // Undated sessions sort last, after everything in range.
-                guard cursor != nil, let last = page.items.last?.startedAt, last >= range.from ?? .distantPast else { break }
+                // A session without a start sorts by its end, so it says nothing about the rest.
+                let passed = page.items.last?.startedAt.map { $0 < range.from ?? .distantPast } ?? false
+                if cursor == nil || passed { break }
+            }
+            if !found.isEmpty {
+                for edge in Self.edges(of: range) { edges += try await charges(edge, nil).items }
             }
         } catch { return }
         guard token == generation else { return }
         sessions = found
+        nearby = edges
+        key = newKey
         loadedAt = now
     }
 }

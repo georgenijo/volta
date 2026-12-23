@@ -21,6 +21,8 @@ import XCTest
         return charge
     }
 
+    private let none: HistoryFeed<ChargeSummary>.Fetch = { _, _ in Page(items: [], nextCursor: nil) }
+
     private func ids(_ entries: [ChargeEntry]) -> [String] { entries.map(\.id) }
 
     func testABillForARecordedChargeIsNotListedTwice() {
@@ -45,8 +47,34 @@ import XCTest
     func testRangeAndMissingStartsAreRespected() {
         let range = DateRange(from: noon, to: noon.addingTimeInterval(3600))
         var undated = bill("undated", at: 10); undated.startedAt = nil
-        let bills = [bill("late", at: 61), bill("in", at: 30), bill("early", at: -1), undated]
+        // The end is exclusive, as in the recorded list.
+        let bills = [bill("late", at: 60), bill("in", at: 30), bill("early", at: -1), undated]
         XCTAssertEqual(ids(ChargeEntry.unrecorded(bills, recorded: [], hasMore: false, range: range)), ["billed.in"])
+    }
+
+    func testARecordedChargeCrossingTheRangesEdgeHidesItsBill() async {
+        let range = DateRange(from: noon, to: noon.addingTimeInterval(3600))
+        // Recorded 11:59 to 12:30 and 13:01 to 13:20, so in neither case inside the range.
+        let around = [recorded(1, at: -1, lasting: 31), recorded(2, at: 61, lasting: 19)]
+        let bills = [bill("evening", at: 0), bill("joinedLate", at: 58), bill("missed", at: 35, lasting: 10)]
+        let model = BilledChargesModel(), asked = Mutex<[DateRange]>([])
+        await model.load(key: HistoryLoadKey(range: .today, vehicleID: 1), range: range, now: noon,
+                         fetch: { _ in Page(items: bills, nextCursor: nil) }, charges: { edge, _ in
+            asked.withLock { $0.append(edge) }
+            return Page(items: around.filter { $0.start >= edge.from! && $0.start < edge.to! }, nextCursor: nil)
+        })
+        XCTAssertEqual(asked.withLock { $0 }, BilledChargesModel.edges(of: range))
+        XCTAssertEqual(ids(ChargeEntry.unrecorded(model.sessions, recorded: [], nearby: model.nearby, hasMore: false, range: range)), ["billed.missed"])
+        XCTAssertTrue(BilledChargesModel.edges(of: all).isEmpty)
+    }
+
+    func testABillWithoutAStartDoesNotEndPaging() async {
+        var undated = bill("undated", at: 0); undated.startedAt = nil
+        let pages = [undated, bill("older", at: -10)]
+        let model = BilledChargesModel()
+        await model.load(key: HistoryLoadKey(range: .thirtyDays, vehicleID: 1), range: DateRange(from: noon.addingTimeInterval(-3600), to: nil), now: noon,
+                         fetch: { cursor in cursor == nil ? Page(items: [pages[0]], nextCursor: "1") : Page(items: [pages[1]], nextCursor: nil) }, charges: none)
+        XCTAssertEqual(model.sessions.map(\.id), ["undated", "older"])
     }
 
     func testEntriesAreNewestFirst() {
@@ -92,30 +120,37 @@ import XCTest
             return Page(items: [pages[index]], nextCursor: String(index + 1))
         }
         let range = DateRange(from: noon.addingTimeInterval(-50 * 60), to: nil)
-        await model.loadIfNeeded(key: key, range: range, now: noon, fetch: fetch)
+        await model.loadIfNeeded(key: key, range: range, now: noon, fetch: fetch, charges: none)
         XCTAssertEqual(calls.withLock { $0 }, [nil, "1"])
-        await model.loadIfNeeded(key: key, range: range, now: noon.addingTimeInterval(59), fetch: fetch)
+        await model.loadIfNeeded(key: key, range: range, now: noon.addingTimeInterval(59), fetch: fetch, charges: none)
         XCTAssertEqual(calls.withLock { $0 }.count, 2)
-        await model.loadIfNeeded(key: key, range: range, now: noon.addingTimeInterval(60), fetch: fetch)
+        await model.loadIfNeeded(key: key, range: range, now: noon.addingTimeInterval(60), fetch: fetch, charges: none)
         XCTAssertEqual(calls.withLock { $0 }.count, 4)
-        await model.loadIfNeeded(key: HistoryLoadKey(range: .all, vehicleID: 1), range: range, now: noon.addingTimeInterval(61), fetch: fetch)
+        await model.loadIfNeeded(key: HistoryLoadKey(range: .all, vehicleID: 1), range: range, now: noon.addingTimeInterval(61), fetch: fetch, charges: none)
         XCTAssertEqual(calls.withLock { $0 }.count, 6)
     }
 
-    func testAFailureKeepsThisCarsBillsAndNeverShowsAnothers() async {
+    func testAFailureKeepsWhatWasReadAndForWhichList() async {
         let model = BilledChargesModel(), bills = [bill("a", at: 0)]
         let works: BilledChargesModel.Fetch = { _ in Page(items: bills, nextCursor: nil) }
         let fails: BilledChargesModel.Fetch = { _ in throw VoltaError.notFound }
         let mine = HistoryLoadKey(range: .thirtyDays, vehicleID: 1)
-        await model.load(key: mine, range: all, now: noon, fetch: works)
-        await model.load(key: mine, range: all, now: noon, fetch: fails)
+        await model.load(key: mine, range: all, now: noon, fetch: works, charges: none)
+        await model.load(key: mine, range: all, now: noon, fetch: fails, charges: none)
         XCTAssertEqual(model.sessions, bills)
         // The failed read is tried again at once, not after a minute.
-        await model.loadIfNeeded(key: mine, range: all, now: noon, fetch: { _ in Page(items: [], nextCursor: nil) })
+        await model.loadIfNeeded(key: mine, range: all, now: noon, fetch: { _ in Page(items: [], nextCursor: nil) }, charges: none)
         XCTAssertTrue(model.sessions.isEmpty)
-        await model.load(key: mine, range: all, now: noon, fetch: works)
-        await model.load(key: HistoryLoadKey(range: .thirtyDays, vehicleID: 2), range: all, now: noon, fetch: fails)
-        XCTAssertTrue(model.sessions.isEmpty)
+        // Bills stay tied to the list they were read for, so another car's list never shows them.
+        await model.load(key: mine, range: all, now: noon, fetch: works, charges: none)
+        await model.load(key: HistoryLoadKey(range: .thirtyDays, vehicleID: 2), range: all, now: noon, fetch: fails, charges: none)
+        XCTAssertEqual(model.key, mine)
+        // Without the recorded sessions around the range nothing can be judged.
+        let other = HistoryLoadKey(range: .today, vehicleID: 1)
+        await model.load(key: other, range: DateRange(from: noon, to: nil), now: noon, fetch: works, charges: { _, _ in throw VoltaError.notFound })
+        XCTAssertEqual(model.key, mine)
+        await model.load(key: other, range: DateRange(from: noon, to: nil), now: noon, fetch: works, charges: none)
+        XCTAssertEqual(model.key, other)
     }
 
     func testDemoListsTheMissedChargeOnly() async throws {

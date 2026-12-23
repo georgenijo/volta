@@ -269,7 +269,8 @@ which a resume requests again before stopping on it. Refused calls
 default `false`; it needs `COMMANDER_URL`) runs the same sync by itself. The API
 checks a minute after it starts and then hourly, and imports when this link has
 no run in the last 23 hours. Any stored run counts, including a manual, failed or
-interrupted one, so restarts and outages never buy more than one attempt a day.
+interrupted one, so restarts and outages never buy more than one attempt a day. The check and the
+run's own row are one locked step, so a manual run can't slip in between.
 
 Each run asks for the last 30 days from page 1, with at most five pages of 50;
 rereading the window picks up late or corrected bills. If the last complete

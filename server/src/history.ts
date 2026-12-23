@@ -228,7 +228,10 @@ export async function probe(tesla: TeslaLink, w: Window, pageNo: number) {
   };
 }
 
-export type SyncOptions = Window & { firstPage: 0 | 1; maxPages: number; apply: boolean };
+// notWithinHours makes a run conditional: it is refused with RunNotDue, before
+// any Tesla call, if its link already has a run that recent.
+export type SyncOptions = Window & { firstPage: 0 | 1; maxPages: number; apply: boolean; notWithinHours?: number };
+export class RunNotDue extends Error {}
 export type ResumeOptions = { token: string; maxPages: number; apply: boolean };
 // Hands an applied run's resume token to the operator before any Tesla call,
 // so a run that crashes after paying for pages can still be continued. If it
@@ -276,12 +279,22 @@ type Chain = { account: string; window: Window; firstPage: 0 | 1; nextPage: numb
 type Stats = { calls: number; pages: number; received: number; rejected: number; inserted: number; updated: number; unchanged: number; windowComplete: boolean; outcome: string; nextPage: number | null };
 const maxPagesCheck = (n: number) => { if (!Number.isSafeInteger(n) || n < 1 || n > MAX_SYNC_PAGES) throw new RangeError(`max pages must be 1-${MAX_SYNC_PAGES}`); };
 
+// Any stored run counts: complete, failed, interrupted or still going.
+export async function ranWithin(store: DB, account: string, hours: number) {
+  const [row] = await store`SELECT EXISTS (SELECT 1 FROM volta.tesla_history_syncs WHERE account_key = ${account} AND started_at > now() - make_interval(hours => ${hours}::int)) AS recent`;
+  return row!.recent as boolean;
+}
+
 // Opens this run's own sync row, claimed by it and holding its token's hash,
 // before any Tesla call. A resumed run moves the chain over in the same
 // transaction, retiring the earlier row and token under that row's claim.
-async function open(store: DB, c: Chain, owner: Buffer, token: string, from: Lease | null): Promise<Lease> {
+async function open(store: DB, c: Chain, owner: Buffer, token: string, from: Lease | null, notWithinHours?: number): Promise<Lease> {
   const id = await store.begin(async transaction => {
     const tx = transaction as unknown as DB;
+    // One link's runs open one at a time, so a conditional run sees every run
+    // opened before it and none can slip in between its check and its own row.
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`volta-history-open\n${c.account}`}, 0))`;
+    if (notWithinHours !== undefined && await ranWithin(tx, c.account, notWithinHours)) throw new RunNotDue();
     if (from) await holding(tx, from);
     const [row] = await tx`INSERT INTO volta.tesla_history_syncs (account_key, window_start, window_end, first_page, page_size, pages, received, rejected, inserted, updated, unchanged,
         chain_pages, chain_received, chain_rejected, total_results, seen_ids, window_complete, outcome, next_page, resume_hash, resumed_from, claimed_at, claim_owner, started_at)
@@ -328,7 +341,7 @@ export async function sync(store: DB, tesla: TeslaLink, o: SyncOptions, spacingM
   const chain: Chain = { account, window: { since: o.since, until: o.until, pageSize: o.pageSize }, firstPage: o.firstPage, nextPage: o.firstPage, pages: 0, received: 0, rejected: 0, totalResults: null, seen: new Set() };
   const owner = randomBytes(32), token = randomBytes(32).toString('base64url');
   await announce(token);
-  const lease = await open(store, chain, owner, token, null);
+  const lease = await open(store, chain, owner, token, null, o.notWithinHours);
   let finished = false;
   try {
     const out = await run(store, tesla, chain, o.maxPages, spacingMs, lease, token);

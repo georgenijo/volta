@@ -716,6 +716,28 @@ describe('daily import', () => {
     expect(await importIfDue(authDb, tesla, NOW, 0)).not.toBeNull();
   });
 
+  test('a manual run started after the check still blocks the daily one', async () => {
+    pages = one;
+    // The second link read is the daily sync's own, after its first check passed.
+    let reads = 0;
+    onStatus = async () => {
+      if (++reads !== 2) return;
+      onStatus = null;
+      await sync(authDb, tesla, { ...window(SINCE, UNTIL, 50), firstPage: 1, maxPages: 1, apply: true }, 0);
+    };
+    expect(await importIfDue(authDb, tesla, NOW, 0)).toBeNull();
+    expect(reads).toBe(2);
+    expect(historyCalls.length).toBe(1);
+    expect((await owner`SELECT count(*)::int AS n FROM volta.tesla_history_syncs`)[0]!.n).toBe(1);
+  });
+
+  test('simultaneous daily runs buy one call', async () => {
+    pages = one;
+    const runs = await Promise.all(Array.from({ length: 4 }, () => importIfDue(authDb, tesla, NOW, 0)));
+    expect(runs.filter(r => r !== null).length).toBe(1);
+    expect(historyCalls.length).toBe(1);
+  });
+
   test('the timer runs one import at a time, survives failures and logs no private data', async () => {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
