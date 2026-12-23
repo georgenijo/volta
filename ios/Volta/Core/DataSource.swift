@@ -11,6 +11,8 @@ protocol VoltaDataSource: Sendable {
     func drive(id: Int) async throws -> DriveDetail
     func charges(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<ChargeSummary>
     func charge(id: Int) async throws -> ChargeDetail
+    /// Sessions Tesla billed, newest first (`GET /v1/vehicles/{id}/tesla-charging-sessions`).
+    func billedCharges(vehicleID: Int, cursor: String?) async throws -> Page<BilledCharge>
     func idles(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<IdleSummary>
     func battery(vehicleID: Int) async throws -> BatteryHealth
     func mileage(vehicleID: Int, bucket: MileageBucketSize) async throws -> [MileageBucket]
@@ -94,6 +96,7 @@ extension VoltaDataSource {
     func deleteService(vehicleID: Int, itemID: String) async throws { throw VoltaError.commandsUnavailable }
     func updateServiceEvent(vehicleID: Int, eventID: String, event: ServiceEventInput) async throws { throw VoltaError.commandsUnavailable }
     func deleteServiceEvent(vehicleID: Int, eventID: String) async throws { throw VoltaError.commandsUnavailable }
+    func billedCharges(vehicleID: Int, cursor: String?) async throws -> Page<BilledCharge> { Page(items: [], nextCursor: nil) }
     func chargerLocations(vehicleID: Int) async throws -> [ChargerLocation] { throw VoltaError.notFound }
     func chargerSessions(vehicleID: Int, locationID: String, cursor: String?) async throws -> Page<ChargeSummary> { throw VoltaError.notFound }
     func tireHistory(vehicleID: Int, range: DateRange) async throws -> TirePressureHistory { throw VoltaError.notFound }

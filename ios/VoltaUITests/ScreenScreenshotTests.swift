@@ -30,6 +30,12 @@ final class ScreenScreenshotTests: XCTestCase {
         try tap("tab.charging")
         try waitForScreen("charging")
         capture("charging")
+        // A charge known only from Tesla's bill is listed; the bill for a recorded one is not.
+        let missed = element("row.billed.9002"), list = element("scroll.charging")
+        for _ in 0..<6 where !(missed.exists && missed.isHittable) { list.swipeUp(velocity: .slow) }
+        XCTAssertTrue(missed.exists && missed.isHittable, "The charge Volta missed must be listed")
+        XCTAssertFalse(element("row.billed.9001").exists, "A recorded charge must not be listed twice")
+        capture("charging-billed")
     }
 
     func testDrives() throws {

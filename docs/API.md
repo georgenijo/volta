@@ -493,7 +493,8 @@ TeslaMate's "Battery Health" Grafana dashboard).
 
 ## Tesla-billed charging (preview, off by default)
 
-Sessions Tesla billed to the linked account, stored by the operator CLI; see
+Sessions Tesla billed to the linked account, stored by the operator CLI or the
+optional daily import; see
 [Tesla-billed charging history](CHARGING_HISTORY.md). Separate from TeslaMate
 `charges` and never merged with them. Reads never call Tesla.
 

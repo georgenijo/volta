@@ -191,6 +191,10 @@ struct APIDataSource: VoltaDataSource {
     func drive(id: Int) async throws -> DriveDetail { try await get("drives/\(id)") }
     func charges(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<ChargeSummary> { try await get("vehicles/\(vehicleID)/charges", query: listQuery(range, cursor)) }
     func charge(id: Int) async throws -> ChargeDetail { try await get("charges/\(id)") }
+    func billedCharges(vehicleID: Int, cursor: String?) async throws -> Page<BilledCharge> {
+        try await get("vehicles/\(vehicleID)/tesla-charging-sessions",
+                      query: [.init(name: "limit", value: "50")] + (cursor.map { [.init(name: "cursor", value: $0)] } ?? []))
+    }
     func idles(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<IdleSummary> { try await get("vehicles/\(vehicleID)/idles", query: listQuery(range, cursor) + [.init(name: "minMinutes", value: "10")]) }
     func battery(vehicleID: Int) async throws -> BatteryHealth { try await get("vehicles/\(vehicleID)/battery") }
     func mileage(vehicleID: Int, bucket: MileageBucketSize) async throws -> [MileageBucket] { try await get("vehicles/\(vehicleID)/mileage", query: [.init(name: "bucket", value: bucket.rawValue)]) }

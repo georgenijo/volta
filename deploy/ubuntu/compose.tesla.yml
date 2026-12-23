@@ -7,6 +7,9 @@ services:
     environment:
       COMMANDER_URL: http://commander:8090
       COMMANDER_INTERNAL_SECRET: ${COMMANDER_INTERNAL_SECRET:?set the same internal secret as commander}
+      # true imports Tesla-billed charging once a day (docs/CHARGING_HISTORY.md):
+      # usually one Tesla call, $0.002. Commander must have history enabled.
+      TESLA_HISTORY_DAILY: ${TESLA_HISTORY_DAILY:-false}
     networks: [teslamate, volta-commander]
 networks:
   volta-commander:

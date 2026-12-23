@@ -322,7 +322,7 @@ async function checkpoint(store: DB, lease: Lease, c: Chain, r: Stats, page: Pag
 export async function sync(store: DB, tesla: TeslaLink, o: SyncOptions, spacingMs = 1100, announce = quiet) {
   maxPagesCheck(o.maxPages);
   const plan = { startTime: o.since, endTime: o.until, firstPage: o.firstPage, pageSize: o.pageSize, maxCalls: o.maxPages };
-  if (!o.apply) return { applied: false, plan, calls: 0 };
+  if (!o.apply) return { applied: false as const, plan, calls: 0 };
   const { enabled, account } = await tesla.historyLink();
   if (!enabled || !account) throw new RangeError('Charging history is off or no Tesla account is linked; nothing was called');
   const chain: Chain = { account, window: { since: o.since, until: o.until, pageSize: o.pageSize }, firstPage: o.firstPage, nextPage: o.firstPage, pages: 0, received: 0, rejected: 0, totalResults: null, seen: new Set() };
@@ -333,7 +333,7 @@ export async function sync(store: DB, tesla: TeslaLink, o: SyncOptions, spacingM
   try {
     const out = await run(store, tesla, chain, o.maxPages, spacingMs, lease, token);
     finished = true;
-    return { applied: true, plan, ...out };
+    return { applied: true as const, plan, ...out };
   } finally { if (!finished) await release(store, lease); }
 }
 

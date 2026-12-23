@@ -5,6 +5,7 @@ import { createApp } from '../src/app';
 import { connect } from '../src/db';
 import { ApiError } from '../src/errors';
 import { type Announce, ChargingHistory, ResumeLost, derive, parsePage, probe, resume, sync, upsertPage, window } from '../src/history';
+import { importIfDue, startDailyImport } from '../src/history-daily';
 import type { Telemetry } from '../src/telemetry';
 // Billing routes only consult the configured-vehicle filter (none here).
 const noTelemetry = { visible: () => {} } as unknown as Telemetry;
@@ -659,4 +660,82 @@ describe('operator probe and sync', () => {
     expect(resumed.status).toBe(0); expect(JSON.parse(resumed.out)).toMatchObject({ applied: false, calls: 0, plan: { nextPage: 2, pageSize: 2, firstPage: 1 } });
     expect(historyCalls).toHaveLength(0);
   }, 20000);
+});
+
+describe('daily import', () => {
+  const NOW = new Date('2020-06-01T12:00:00.500Z');
+  const one = (q: URLSearchParams) => reply(q, [session(11, VIN_A)], { totalResults: 1, totalResultsLocation: 'top' });
+  const backdate = (hours: number) => owner`UPDATE volta.tesla_history_syncs SET started_at = now() - ${`${hours} hours`}::interval`;
+
+  test('reads the last 30 days once a day, across restarts', async () => {
+    pages = one;
+    const first = await importIfDue(authDb, tesla, NOW, 0);
+    expect(first).toMatchObject({ applied: true, calls: 1, inserted: 1, windowComplete: true, outcome: 'total_reached' });
+    expect(Object.fromEntries(historyCalls[0]!)).toEqual({ pageNo: '1', pageSize: '50', startTime: '2020-05-02T12:00:00Z', endTime: '2020-06-01T12:00:00Z', sortOrder: 'ASC' });
+    // The limit lives in the database, so a new process still sees it.
+    expect(await importIfDue(authDb, tesla, NOW, 0)).toBeNull();
+    await backdate(22);
+    expect(await importIfDue(authDb, tesla, NOW, 0)).toBeNull();
+    expect(historyCalls.length).toBe(1);
+    await backdate(24);
+    expect(await importIfDue(authDb, tesla, NOW, 0)).toMatchObject({ calls: 1, inserted: 0, unchanged: 1 });
+  });
+
+  test('a failed or interrupted run still counts as the day\'s attempt', async () => {
+    pages = () => ({ status: 502, body: { error: { code: 'tesla_unavailable' } } });
+    expect(await importIfDue(authDb, tesla, NOW, 0)).toMatchObject({ calls: 1, outcome: 'tesla_unavailable', windowComplete: false });
+    pages = one;
+    expect(await importIfDue(authDb, tesla, NOW, 0)).toBeNull();
+    await owner`UPDATE volta.tesla_history_syncs SET outcome = 'in_progress'`;
+    expect(await importIfDue(authDb, tesla, NOW, 0)).toBeNull();
+    expect(historyCalls.length).toBe(1);
+  });
+
+  test('after a long outage it reaches back past the last complete window, not a failed one', async () => {
+    pages = one;
+    await importIfDue(authDb, tesla, new Date('2020-03-10T00:00:00Z'), 0);
+    await backdate(48);
+    pages = () => ({ status: 502, body: { error: { code: 'tesla_unavailable' } } });
+    await importIfDue(authDb, tesla, new Date('2020-05-20T00:00:00Z'), 0);
+    await backdate(24);
+    pages = one;
+    await importIfDue(authDb, tesla, NOW, 0);
+    expect(historyCalls.map(q => q.get('startTime'))).toEqual(['2020-02-09T00:00:00Z', '2020-03-08T00:00:00Z', '2020-03-08T00:00:00Z']);
+  });
+
+  test('calls nothing while history is off or unlinked, and a new link starts its own day', async () => {
+    pages = one;
+    link = { connected: true, enabled: false, account: ACCOUNT_1 };
+    expect(await importIfDue(authDb, tesla, NOW, 0)).toBeNull();
+    link = { connected: false, enabled: true, account: null };
+    expect(await importIfDue(authDb, tesla, NOW, 0)).toBeNull();
+    expect(historyCalls.length).toBe(0);
+    link = { connected: true, enabled: true, account: ACCOUNT_1 };
+    expect(await importIfDue(authDb, tesla, NOW, 0)).not.toBeNull();
+    link = { connected: true, enabled: true, account: ACCOUNT_2 };
+    expect(await importIfDue(authDb, tesla, NOW, 0)).not.toBeNull();
+  });
+
+  test('the timer runs one import at a time, survives failures and logs no private data', async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    pages = async q => { await held; return one(q); };
+    const logs: any[] = [];
+    const until = async (done: () => boolean) => { for (let i = 0; i < 400 && !done(); i++) await Bun.sleep(5); expect(done()).toBe(true); };
+    let down = true;
+    const flaky = new TeslaLink(`http://127.0.0.1:${commander.port}`, SECRET, ((...a: Parameters<typeof fetch>) => down ? Promise.reject(new Error('synthetic outage')) : fetch(...a)) as typeof fetch);
+    const stop = startDailyImport(authDb, flaky, entry => logs.push(entry), 1, 10);
+    try {
+      await until(() => logs.length > 0);
+      expect(logs[0]).toEqual({ level: 'warn', event: 'tesla_history_import_failed', code: 'tesla_unavailable' });
+      down = false;
+      await until(() => historyCalls.length === 1);
+      await Bun.sleep(60);
+      expect(historyCalls.length).toBe(1);
+      release();
+      await until(() => logs.some(l => l.event === 'tesla_history_import'));
+    } finally { stop(); release(); }
+    expect(logs.find(l => l.event === 'tesla_history_import')).toEqual({ event: 'tesla_history_import', outcome: 'total_reached', windowComplete: true, calls: 1, received: 1, rejected: 0, inserted: 1, updated: 0 });
+    for (const secret of [VIN_A, ACCOUNT_1, 'Synthetic Site', '18.4']) expect(JSON.stringify(logs)).not.toContain(secret);
+  });
 });

@@ -80,6 +80,8 @@ struct ChargingHistoryView: View {
 
     @State private var feed = HistoryFeed<ChargeSummary>()
     @State private var recap = ChargingRecapModel()
+    /// Tesla's bills, for charges made while nothing was recording.
+    @State private var billed = BilledChargesModel()
     /// Bumped by a pull to refresh that brought data, for its haptic.
     @State private var refreshes = 0
     @State private var range: HistoryRange
@@ -112,6 +114,14 @@ struct ChargingHistoryView: View {
 
     private var visible: [ChargeSummary] {
         feed.items.filter { filter.matches($0) && $0.matches(query: query) }
+    }
+
+    /// Billed sessions the list would otherwise miss, under the same filter and search.
+    private var missed: [ChargeEntry] {
+        ChargeEntry.unrecorded(billed.sessions, recorded: feed.items, hasMore: feed.hasMore, range: feed.range).filter {
+            guard case .billed(let charge, _) = $0 else { return false }
+            return filter.matches(charge) && charge.matches(query: query)
+        }
     }
 
     private var rates: ElectricityRates {
@@ -236,9 +246,17 @@ struct ChargingHistoryView: View {
         return { r, c in try await ds.charges(vehicleID: vid, range: r, cursor: c) }
     }
 
+    private var fetchBilled: BilledChargesModel.Fetch {
+        let ds = dataSource, vid = vehicleID
+        return { try await ds.billedCharges(vehicleID: vid, cursor: $0) }
+    }
+
     /// Loads the list unless it already holds this range and vehicle.
     private func load() async {
-        await feed.loadIfNeeded(key: loadKey, range: range.dateRange(), fetch: fetch)
+        let key = loadKey, dates = range.dateRange(), bills = billed, fetchBills = fetchBilled
+        async let missed: Void = bills.loadIfNeeded(key: key, range: dates, fetch: fetchBills)
+        await feed.loadIfNeeded(key: key, range: dates, fetch: fetch)
+        await missed
     }
 
     private func reload(skeleton: Bool = false) async {
@@ -265,7 +283,8 @@ struct ChargingHistoryView: View {
                 .padding(.top, searchHeight)
                 .safeAreaInset(edge: .top, spacing: 0) { inlineTitle }
         case .loaded:
-            if feed.items.isEmpty {
+            let missed = missed
+            if feed.items.isEmpty && missed.isEmpty {
                 EmptyState(systemImage: "bolt.slash",
                            title: range.emptyPhrase.map { "No charges \($0)" } ?? "No charges yet",
                            message: range == .all
@@ -275,7 +294,7 @@ struct ChargingHistoryView: View {
                     .historyCentered()
                     .padding(.top, searchHeight)
                     .safeAreaInset(edge: .top, spacing: 0) { inlineTitle }
-            } else if visible.isEmpty && !feed.hasMore {
+            } else if visible.isEmpty && missed.isEmpty && !feed.hasMore {
                 EmptyState(systemImage: "line.3.horizontal.decrease",
                            title: "No matching charges",
                            message: "No session in this range matches the search or location filter.",
@@ -289,12 +308,12 @@ struct ChargingHistoryView: View {
             } else if showMap {
                 mapView.padding(.top, searchHeight)
             } else {
-                list
+                list(missed: missed)
             }
         }
     }
 
-    private var list: some View {
+    private func list(missed: [ChargeEntry]) -> some View {
         let needsPlaces = visible.contains { $0.needsPlaces }
         let top = page.safeArea.top
         return ScrollView {
@@ -309,7 +328,7 @@ struct ChargingHistoryView: View {
                 }
                 .overlay(alignment: .topLeading) { inlineTitle.padding(.top, top).historySides(sideBars) }
                 ChargingHero(scope: HistoryTotalsScope.title(period: range.periodLabel, hasMore: feed.hasMore, noun: "sessions"),
-                             charges: visible, partial: feed.hasMore) { open(.insight($0)) }
+                             charges: visible, partial: feed.hasMore, missed: missed.count) { open(.insight($0)) }
                     .padding(.horizontal, Self.margin)
                     .padding(.bottom, 24)
                     .voltaReadableWidth()
@@ -323,19 +342,15 @@ struct ChargingHistoryView: View {
                 .voltaReadableWidth()
                 .historySides(sideBars)
                 .voltaFocusIn(1)
-                let order = Dictionary(visible.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-                ForEach(DayGroup.group(visible, by: \.start)) { group in
+                let entries = ChargeEntry.merge(visible, missed)
+                let order = Dictionary(entries.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+                ForEach(DayGroup.group(entries, by: \.start)) { group in
                     ChargeDayHeader(day: group.day, title: group.title, trailing: dayTrailing(group.items))
                         .voltaReadableWidth()
                         .historySides(sideBars)
                     VStack(spacing: 12) {
-                        ForEach(group.items) { charge in
-                            Button { open(.charge(charge.id)) } label: {
-                                ChargeRow(charge: charge).historySelected(selectedCharge == charge.id)
-                            }
-                            .buttonStyle(VoltaPressStyle())
-                            .accessibilityIdentifier("row.charge.\(charge.id)")
-                            .chargeRowFocusIn((order[charge.id] ?? 0) + 2)
+                        ForEach(group.items) { entry in
+                            row(entry).chargeRowFocusIn((order[entry.id] ?? 0) + 2)
                         }
                     }
                     .padding(.horizontal, HistoryTheme.gutter)
@@ -359,22 +374,45 @@ struct ChargingHistoryView: View {
         }
     }
 
-    /// Pull to refresh: the list and the month's recap together; the haptic
+    @ViewBuilder private func row(_ entry: ChargeEntry) -> some View {
+        switch entry {
+        case .recorded(let charge):
+            Button { open(.charge(charge.id)) } label: {
+                ChargeRow(charge: charge).historySelected(selectedCharge == charge.id)
+            }
+            .buttonStyle(VoltaPressStyle())
+            .accessibilityIdentifier("row.charge.\(charge.id)")
+        case .billed(let charge, let start):
+            BilledChargeRow(charge: charge, start: start)
+                .accessibilityIdentifier("row.billed.\(charge.id)")
+        }
+    }
+
+    /// Pull to refresh: the list, Tesla's bills and the month's recap together; the haptic
     /// plays only when the list came back.
     private func refresh() async {
-        let source = dataSource, vid = vehicleID, model = recap
+        let source = dataSource, vid = vehicleID, model = recap, bills = billed, key = loadKey, dates = range.dateRange(), fetchBills = fetchBilled
         async let month = model.load(source: source, vehicleID: vid)
+        async let missed: Void = bills.load(key: key, range: dates, fetch: fetchBills)
         await reload()
         _ = await month
+        await missed
         if feed.phase == .loaded, feed.refreshError == nil { refreshes += 1 }
     }
 
     /// "1 session • +47.6 kWh • $14.28". The cost shows only when every
-    /// session resolves in one currency, with "~" if any is estimated.
-    private func dayTrailing(_ items: [ChargeSummary]) -> String {
+    /// session resolves in one currency, with "~" if any is estimated. Billed
+    /// energy isn't energy added, so a day with a billed session shows none.
+    private func dayTrailing(_ items: [ChargeEntry]) -> String {
         var parts = ["\(items.count) \(items.count == 1 ? "session" : "sessions")"]
-        if let kwh = PartialSum(items.map(\.energyAddedKwh)).value { parts.append("+" + VoltaFormat.energy(kwh)) }
-        let costs = items.map { ChargeCost.resolve($0, rates: rates) }
+        let recorded = items.compactMap { if case .recorded(let charge) = $0 { charge } else { nil } }
+        if recorded.count == items.count, let kwh = PartialSum(recorded.map(\.energyAddedKwh)).value { parts.append("+" + VoltaFormat.energy(kwh)) }
+        let costs: [ChargeCost?] = items.map { entry in
+            switch entry {
+            case .recorded(let charge): ChargeCost.resolve(charge, rates: rates)
+            case .billed(let charge, _): charge.price.map { ChargeCost(amount: $0.amount, currency: $0.currency, isEstimated: false) }
+            }
+        }
         if let first = costs.first ?? nil, costs.allSatisfy({ $0?.currency == first.currency }) {
             let total = costs.reduce(0) { $0 + ($1?.amount ?? 0) }
             parts.append((costs.contains { $0?.isEstimated == true } ? "~" : "") + VoltaFormat.money(total, currency: first.currency))
@@ -560,6 +598,8 @@ struct ChargingHero: View {
     var scope: String
     var charges: [ChargeSummary]
     var partial: Bool
+    /// Billed sessions listed below that these totals leave out.
+    var missed = 0
     var open: (MoreRoute) -> Void
     @Environment(\.units) private var units
 
@@ -588,7 +628,7 @@ struct ChargingHero: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("screen.charging")
-            HistoryHeroNotes(notes: totals.notes).padding(.top, 8)
+            HistoryHeroNotes(notes: totals.notes + missedNote).padding(.top, 8)
             HStack(spacing: 10) {
                 // Ink, not green: green is energy going in, and this is money and places.
                 ChargingShortcut(title: "Costs and places") {
@@ -603,6 +643,10 @@ struct ChargingHero: View {
             }
             .padding(.top, 28)
         }
+    }
+
+    private var missedNote: [String] {
+        missed == 0 ? [] : ["Plus \(missed) \(missed == 1 ? "session" : "sessions") known only from Tesla's bills"]
     }
 }
 

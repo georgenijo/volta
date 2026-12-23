@@ -169,6 +169,19 @@ struct MockDataSource: VoltaDataSource {
         return DriveDetail(summary: drive, path: path, elevationGainM: 86)
     }
     func charges(vehicleID: Int, range: DateRange, cursor: String?) async throws -> Page<ChargeSummary> { try check(vehicleID); return try page(allCharges.filter { within($0.start, range) }, cursor: cursor) }
+    /// Two bills: one for the newest recorded Supercharger visit, which the
+    /// list must not repeat, and one for a visit nothing recorded.
+    func billedCharges(vehicleID: Int, cursor: String?) async throws -> Page<BilledCharge> {
+        try check(vehicleID)
+        guard let recorded = allCharges.first else { return Page(items: [], nextCursor: nil) }
+        let missed = ago(39)
+        return Page(items: [
+            BilledCharge(id: "9001", site: "Mountain View, CA", startedAt: recorded.start.addingTimeInterval(40), endedAt: recorded.end,
+                         billedEnergyKwh: 45.1, currency: "USD", totalDue: 14.88),
+            BilledCharge(id: "9002", site: "Fremont, CA", startedAt: missed, endedAt: missed.addingTimeInterval(24 * 60),
+                         billedEnergyKwh: 38.6, currency: "USD", totalDue: 16.21),
+        ], nextCursor: nil)
+    }
     /// The demo's open home session: 23 minutes at 7.7 kW, 69 % → 72 %.
     static let liveChargeID = -900_001
     static let liveChargeMinutes = 23.0

@@ -609,6 +609,25 @@ struct ChargeSummary: Codable, Hashable, Sendable, Identifiable {
     var fastChargerBrand: String? = nil
 }
 
+/// A charging session from Tesla's bills (`/vehicles/{id}/tesla-charging-sessions`):
+/// energy is what Tesla billed, not energy added to the battery.
+struct BilledCharge: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var site: String?
+    var startedAt: Date?
+    var endedAt: Date?
+    var billedEnergyKwh: Double?
+    /// Null when the session's fees don't share one currency.
+    var currency: String?
+    var totalDue: Double?
+
+    /// The total Tesla charged; unknown without its currency.
+    var price: (amount: Double, currency: String)? {
+        guard let totalDue, let currency else { return nil }
+        return (totalDue, currency)
+    }
+}
+
 struct ChargeSample: Codable, Hashable, Sendable {
     var t: Date
     var batteryLevel: Int?

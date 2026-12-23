@@ -1,7 +1,7 @@
 # Tesla-billed charging history (operator preview)
 
-Status: **implemented, off by default, live contract unverified.** Nothing in
-this feature has been called against Tesla. With the default configuration
+Status: **implemented, off by default, read live once.** One small window has
+been read from Tesla; see [what is still unverified](#not-verified-yet). With the default configuration
 commander answers `501 history_unavailable`, requests no extra scope, and
 makes no Tesla call; the paired app sees `available`/`enabled` flags and empty
 lists.
@@ -263,16 +263,42 @@ closing record then fails: the row stays `in_progress` at the suspect page,
 which a resume requests again before stopping on it. Refused calls
 (commander codes) keep `next_page` on the refused page.
 
+## Daily import
+
+`TESLA_HISTORY_DAILY=true` on volta-api (`deploy/ubuntu/compose.tesla.yml`,
+default `false`; it needs `COMMANDER_URL`) runs the same sync by itself. The API
+checks a minute after it starts and then hourly, and imports when this link has
+no run in the last 23 hours. Any stored run counts, including a manual, failed or
+interrupted one, so restarts and outages never buy more than one attempt a day.
+
+Each run asks for the last 30 days from page 1, with at most five pages of 50;
+rereading the window picks up late or corrected bills. If the last complete
+window ended longer ago than that, the run starts two days before its end. With
+up to 50 sessions in the window it is one Tesla call a day, about $0.06 a month.
+It never reaches further back by itself: use the CLI for older history.
+
+Results are logged as `tesla_history_import` (counts and outcome only) or
+`tesla_history_import_failed` (an error code only). A run that stops early isn't
+resumed; the next day's run reads the window again.
+
 ## App surface
 
 `GET /v1/tesla/charging-history` returns the summary and
 `GET /v1/vehicles/{id}/tesla-charging-sessions` lists one car's matched
-sessions; see [API.md](API.md). Native presentation is a follow-up.
+sessions; see [API.md](API.md).
+
+The app's Charging list adds the billed sessions that Volta didn't record, for
+example while the server was offline. A billed session whose time overlaps a
+recorded charge is left out, so no charge is listed twice; a charge recorded only
+in part therefore shows as recorded, without the bill. Billed rows say "Billed by
+Tesla", show billed kWh and Tesla's total, open no detail, and stay out of the
+energy-added totals.
 
 ## Not verified yet
 
-- Live response shape, page base, `totalResults` location, VIN presence and
-  coverage beyond Supercharging.
+- Coverage beyond Supercharging, and replies with more than one page. The live
+  read had three sessions, all with a VIN, in an unwrapped `data` list with a
+  top-level `totalResults`; page 0 was refused, so pages start at 1.
 - Tier semantics: the docs example shows `usageBase` 40 and `usageTier2` 24
   with `totalBase` 18.4 (= 0.46 × 40), which is why tiered energy stays null.
 - Whether the token with `vehicle_charging_cmds` but not `vehicle_cmds` is
