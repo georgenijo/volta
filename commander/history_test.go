@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -211,6 +212,9 @@ func TestHistoryWhitelistsAndReportsTotals(t *testing.T) {
 		`{"response":{"data":[],"totalResults":5},"totalResults":6}`: "conflict",
 		`{"response":{"data":null}}`:                                 "none",
 		`{"response":{"data":[]},"totalResults":-1}`:                 "none",
+		`{"data":[],"totalResults":5}`:                               "top",
+		`{"response":null,"data":[],"totalResults":5}`:               "top",
+		`{"data":[]}`: "none",
 	} {
 		body.Store(body2)
 		if p := decodePage(t, f.get(historyQS)); p.TotalResultsLocation != want || len(p.Sessions) != 0 || (want == "conflict" && p.TotalResults != nil) {
@@ -245,6 +249,70 @@ func TestHistoryRejectsMalformedAndOversizedReplies(t *testing.T) {
 	body.Store(`{"response":{"data":[{"sessionId":1,"fees":[` + strings.Repeat(`{},`, historyMaxFees) + `{}]},` + historySessionJSON(2) + `]}}`)
 	if p := decodePage(t, f.get(historyQS)); p.Rejected != 1 || len(p.Sessions) != 1 || p.Sessions[0].SessionID != "2" {
 		t.Fatal("bounded rejection", p)
+	}
+}
+
+// The list may arrive without Tesla's documented "response" wrapper.
+func TestHistoryReadsUnwrappedReply(t *testing.T) {
+	var body atomic.Value
+	f := newHistoryFixture(t, func(w http.ResponseWriter, r *http.Request) { reply(w, 200, body.Load().(string)) })
+	list := `[` + historySessionJSON(11) + `,{"sessionId":"x"},` + historySessionJSON(12) + `]`
+	body.Store(`{"response":{"data":` + list + `},"totalResults":3}`)
+	wrapped := decodePage(t, f.get(historyQS))
+	body.Store(`{"data":` + list + `,"totalResults":3}`)
+	bare := decodePage(t, f.get(historyQS))
+	if len(bare.Sessions) != 2 || bare.Rejected != 1 || bare.TotalResultsLocation != "top" || bare.TotalResults == nil || *bare.TotalResults != 3 {
+		t.Fatal("unwrapped page", bare)
+	}
+	if !reflect.DeepEqual(wrapped.Sessions, bare.Sessions) {
+		t.Fatal("the wrapper changed the sessions")
+	}
+	if strings.Contains(f.logs.String(), "history_unreadable") {
+		t.Fatal("a readable reply was logged as unreadable")
+	}
+	many := []string{}
+	for i := 1; i <= 11; i++ {
+		many = append(many, historySessionJSON(i))
+	}
+	for _, b := range []string{
+		`{"data":{}}`, `{"data":[1]}`, `{"response":{"data":[]},"data":[]}`, `{"response":{},"data":[]}`, `{"response":[],"data":[]}`,
+		`{"data":[` + strings.Join(many, ",") + `]}`, // more than the requested pageSize
+	} {
+		body.Store(b)
+		if w := f.get(historyQS); w.Code != 502 || !strings.Contains(w.Body.String(), "history_invalid_response") {
+			t.Fatal("accepted malformed reply", len(b), w.Code, w.Body.String())
+		}
+	}
+}
+
+// An unreadable reply logs field names and types, never values.
+func TestHistoryUnreadableReplyLogsShapeOnly(t *testing.T) {
+	var body atomic.Value
+	f := newHistoryFixture(t, func(w http.ResponseWriter, r *http.Request) { reply(w, 200, body.Load().(string)) })
+	body.Store(`{"result":{"items":[` + historySessionJSON(11) + `],"owner":"SECRET-VALUE","deep":{"SECRETNAME":1}},"count":4242,"ok":true,"none":null,"` + testVIN + `":"x"}`)
+	if w := f.get(historyQS); w.Code != 502 || strings.Contains(w.Body.String(), "items") {
+		t.Fatal("accepted or described an unreadable reply", w.Code, w.Body.String())
+	}
+	logs := f.logs.String()
+	for _, want := range []string{"history_unreadable", "missing response and data", "{count:number none:null ok:bool result:{deep:object items:array owner:string} +1}"} {
+		if !strings.Contains(logs, want) {
+			t.Fatal("log lacks", want, logs)
+		}
+	}
+	for _, leaked := range []string{testVIN, "SECRET-VALUE", "SECRETNAME", "4242", historyInvoiceID, "Fixture Site"} {
+		if strings.Contains(logs, leaked) {
+			t.Fatal("logged a value", leaked)
+		}
+	}
+	many := []string{}
+	for i := range historyShapeNames + 5 {
+		many = append(many, fmt.Sprintf(`"%s":1`, strings.Repeat("a", i+1)))
+	}
+	if s := historyShape([]byte(`{` + strings.Join(many, ",") + `}`)); strings.Count(s, ":number") != historyShapeNames || !strings.HasSuffix(s, " +5}") {
+		t.Fatal("unbounded shape", s)
+	}
+	if s := historyShape([]byte(`{"a":`)); s != "not JSON" {
+		t.Fatal(s)
 	}
 }
 

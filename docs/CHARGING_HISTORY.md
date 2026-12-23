@@ -154,7 +154,15 @@ of that page's session IDs).
   are 1-based; use `--first-page 1`.
 - Both non-empty with **different** digests: pages are 0-based; use
   `--first-page 0`.
+- Page 0 refused with `history_rejected` and page 1 accepted: pages are
+  1-based; use `--first-page 1`.
 - Both empty: widen the window. Anything else: stop and inspect.
+
+Commander reads the session list from `response.data` (Tesla's published
+example) or from a top-level `data` without the `response` wrapper; a reply
+with both is refused. If a reply still cannot be read
+(`history_invalid_response`), commander logs `history_unreadable` with the
+reason and the reply's field names and types, never its values.
 
 ### 2. Plan, then apply a bounded sync
 

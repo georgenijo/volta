@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ const (
 	historyMinSpacing   = time.Second
 	historyMaxFees      = 20
 	historyMaxInvoices  = 10
+	historyShapeNames   = 20
 	// Tesla 429 handling: a missing or malformed Retry-After waits an hour; a
 	// valid one is honoured in full but never shorter than a minute.
 	historyDefaultBackoff = time.Hour
@@ -50,6 +52,7 @@ var (
 	decimalPattern = regexp.MustCompile(`^-?[0-9]{1,9}(\.[0-9]{1,9})?$`)
 	// RFC 9110 delay-seconds: digits only, no sign or fraction.
 	delaySecondsPattern = regexp.MustCompile(`^[0-9]{1,64}$`)
+	shapeNamePattern    = regexp.MustCompile(`^[A-Za-z_]{1,32}$`)
 )
 
 type historyQuery struct {
@@ -284,7 +287,88 @@ func totalResults(v any) (*int64, bool) {
 	return &i, true
 }
 
-// parseHistory accepts response.data as the list, and totalResults at the top
+// historyEnvelope finds the object holding the session list. Tesla's published
+// example nests it as {"response":{"data":[...]}}; replies without that wrapper,
+// {"data":[...],"totalResults":n}, are read the same way. A reply carrying both
+// lists is refused: nothing says which one is right.
+func historyEnvelope(root map[string]any) (list any, response map[string]any, err error) {
+	data, bare := root["data"]
+	if root["response"] == nil {
+		if !bare {
+			return nil, nil, errors.New("missing response and data")
+		}
+		return data, nil, nil
+	}
+	response, ok := root["response"].(map[string]any)
+	if !ok {
+		return nil, nil, errors.New("response is not an object")
+	}
+	list, ok = response["data"]
+	switch {
+	case ok && bare:
+		return nil, nil, errors.New("both response.data and data")
+	case !ok:
+		return nil, nil, errors.New("missing response.data")
+	}
+	return list, response, nil
+}
+
+// historyShape describes an unreadable reply for the log: field names and JSON
+// types down to one nested object, never a value. Names are letters and
+// underscores only, so an identifier used as a key (a VIN has digits) is not
+// logged either.
+func historyShape(body []byte) string {
+	var root any
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	if d.Decode(&root) != nil {
+		return "not JSON"
+	}
+	return jsonShape(root, 2)
+}
+
+func jsonShape(v any, depth int) string {
+	switch v := v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool"
+	case json.Number:
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	case map[string]any:
+		if depth == 0 {
+			return "object"
+		}
+		names, hidden := []string{}, 0
+		for k := range v {
+			if shapeNamePattern.MatchString(k) {
+				names = append(names, k)
+			} else {
+				hidden++
+			}
+		}
+		slices.Sort(names)
+		if len(names) > historyShapeNames {
+			hidden += len(names) - historyShapeNames
+			names = names[:historyShapeNames]
+		}
+		parts := []string{}
+		for _, k := range names {
+			parts = append(parts, k+":"+jsonShape(v[k], depth-1))
+		}
+		if hidden > 0 {
+			parts = append(parts, "+"+strconv.Itoa(hidden))
+		}
+		return "{" + strings.Join(parts, " ") + "}"
+	}
+	return "unknown"
+}
+
+// parseHistory reads the list from either envelope, and totalResults at the top
 // level, inside response, both (if equal), or neither.
 func parseHistory(body []byte, pageSize int) (historyPage, error) {
 	var p historyPage
@@ -297,17 +381,13 @@ func parseHistory(body []byte, pageSize int) (historyPage, error) {
 	if _, err := d.Token(); err != io.EOF {
 		return p, errors.New("trailing data")
 	}
-	response, ok := root["response"].(map[string]any)
-	if !ok {
-		return p, errors.New("missing response")
-	}
-	raw, present := response["data"]
-	if !present {
-		return p, errors.New("missing response.data")
+	raw, response, err := historyEnvelope(root)
+	if err != nil {
+		return p, err
 	}
 	items, ok := historyObjects(raw, pageSize)
 	if !ok {
-		return p, errors.New("response.data is not a bounded list")
+		return p, errors.New("data is not a bounded list")
 	}
 	top, topOK := totalResults(root["totalResults"])
 	inner, innerOK := totalResults(response["totalResults"])
@@ -611,6 +691,7 @@ func (s *Service) handleChargingHistory(out http.ResponseWriter, r *http.Request
 	}
 	page, err := parseHistory(body, q.pageSize)
 	if err != nil {
+		s.audit.Warn("history_unreadable", "reason", err.Error(), "shape", historyShape(body))
 		fail(failure(502, "history_invalid_response", "Tesla's history reply did not match the documented shape."))
 		return
 	}
