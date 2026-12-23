@@ -160,9 +160,11 @@ of that page's session IDs).
 
 Commander reads the session list from `response.data` (Tesla's published
 example) or from a top-level `data` without the `response` wrapper; a reply
-with both is refused. If a reply still cannot be read
-(`history_invalid_response`), commander logs `history_unreadable` with the
-reason and the reply's field names and types, never its values.
+with both, or with a repeated envelope field, is refused. When a complete
+reply arrives but does not fit (`history_invalid_response`), commander logs
+`history_unreadable` with the reason and the reply's JSON types. Only common
+envelope field names are shown; other names appear as `?`, and values never
+appear. A reply cut off in transit returns the same code without that log line.
 
 ### 2. Plan, then apply a bounded sync
 

@@ -29,7 +29,7 @@ const (
 	historyMinSpacing   = time.Second
 	historyMaxFees      = 20
 	historyMaxInvoices  = 10
-	historyShapeNames   = 20
+	historyShapeFields  = 20
 	// Tesla 429 handling: a missing or malformed Retry-After waits an hour; a
 	// valid one is honoured in full but never shorter than a minute.
 	historyDefaultBackoff = time.Hour
@@ -52,7 +52,14 @@ var (
 	decimalPattern = regexp.MustCompile(`^-?[0-9]{1,9}(\.[0-9]{1,9})?$`)
 	// RFC 9110 delay-seconds: digits only, no sign or fraction.
 	delaySecondsPattern = regexp.MustCompile(`^[0-9]{1,64}$`)
-	shapeNamePattern    = regexp.MustCompile(`^[A-Za-z_]{1,32}$`)
+	// Field names an unreadable reply may show in the log: the envelope's own and
+	// common wrapper names. Any other name could itself be private.
+	shapeNames = map[string]bool{
+		"response": true, "data": true, "totalResults": true, "total_results": true, "result": true, "results": true,
+		"items": true, "sessions": true, "history": true, "chargingHistory": true, "charging_history": true,
+		"count": true, "total": true, "pagination": true, "page": true, "pageNo": true, "pageSize": true, "hasMoreData": true,
+		"code": true, "success": true, "message": true, "messages": true, "error": true, "errors": true, "error_description": true, "txid": true,
+	}
 )
 
 type historyQuery struct {
@@ -313,10 +320,38 @@ func historyEnvelope(root map[string]any) (list any, response map[string]any, er
 	return list, response, nil
 }
 
-// historyShape describes an unreadable reply for the log: field names and JSON
-// types down to one nested object, never a value. Names are letters and
-// underscores only, so an identifier used as a key (a VIN has digits) is not
-// logged either.
+// repeatedEnvelopeField reports a reply that names response, data or
+// totalResults twice in the root or in response. Decoding into a map keeps only
+// the last one, which could turn a full page into a valid empty one.
+func repeatedEnvelopeField(body []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(body))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return false // not an object: the caller has already judged its type
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		name, err := d.Token()
+		if err != nil {
+			return true
+		}
+		var v json.RawMessage
+		if d.Decode(&v) != nil {
+			return true
+		}
+		switch k, _ := name.(string); k {
+		case "response", "data", "totalResults":
+			if seen[k] || k == "response" && repeatedEnvelopeField(v) {
+				return true
+			}
+			seen[k] = true
+		}
+	}
+	return false
+}
+
+// historyShape describes an unreadable reply for the log: JSON types down to one
+// nested object, with only the names in shapeNames. Other fields appear as "?",
+// and values never do.
 func historyShape(body []byte) string {
 	var root any
 	d := json.NewDecoder(bytes.NewReader(body))
@@ -343,25 +378,17 @@ func jsonShape(v any, depth int) string {
 		if depth == 0 {
 			return "object"
 		}
-		names, hidden := []string{}, 0
-		for k := range v {
-			if shapeNamePattern.MatchString(k) {
-				names = append(names, k)
-			} else {
-				hidden++
-			}
-		}
-		slices.Sort(names)
-		if len(names) > historyShapeNames {
-			hidden += len(names) - historyShapeNames
-			names = names[:historyShapeNames]
-		}
 		parts := []string{}
-		for _, k := range names {
-			parts = append(parts, k+":"+jsonShape(v[k], depth-1))
+		for k, field := range v {
+			if !shapeNames[k] {
+				k = "?"
+			}
+			parts = append(parts, k+":"+jsonShape(field, depth-1))
 		}
-		if hidden > 0 {
-			parts = append(parts, "+"+strconv.Itoa(hidden))
+		slices.Sort(parts)
+		if extra := len(parts) - historyShapeFields; extra > 0 {
+			// Sorting puts "?" first; keep the named fields.
+			parts = append([]string{"+" + strconv.Itoa(extra)}, parts[extra:]...)
 		}
 		return "{" + strings.Join(parts, " ") + "}"
 	}
@@ -380,6 +407,9 @@ func parseHistory(body []byte, pageSize int) (historyPage, error) {
 	}
 	if _, err := d.Token(); err != io.EOF {
 		return p, errors.New("trailing data")
+	}
+	if repeatedEnvelopeField(body) {
+		return p, errors.New("repeated envelope field")
 	}
 	raw, response, err := historyEnvelope(root)
 	if err != nil {

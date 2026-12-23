@@ -276,6 +276,8 @@ func TestHistoryReadsUnwrappedReply(t *testing.T) {
 	}
 	for _, b := range []string{
 		`{"data":{}}`, `{"data":[1]}`, `{"response":{"data":[]},"data":[]}`, `{"response":{},"data":[]}`, `{"response":[],"data":[]}`,
+		`{"response":{"data":[{"sessionId":1}]},"response":null,"data":[],"totalResults":0}`,
+		`{"data":[{"sessionId":1}],"data":[]}`, `{"response":{"data":[{"sessionId":1}],"\u0064ata":[]}}`, `{"data":[],"totalResults":5,"totalResults":0}`,
 		`{"data":[` + strings.Join(many, ",") + `]}`, // more than the requested pageSize
 	} {
 		body.Store(b)
@@ -285,30 +287,31 @@ func TestHistoryReadsUnwrappedReply(t *testing.T) {
 	}
 }
 
-// An unreadable reply logs field names and types, never values.
+// An unreadable reply logs types and known field names; never values, and never
+// an unexpected name, which could itself be private.
 func TestHistoryUnreadableReplyLogsShapeOnly(t *testing.T) {
 	var body atomic.Value
 	f := newHistoryFixture(t, func(w http.ResponseWriter, r *http.Request) { reply(w, 200, body.Load().(string)) })
-	body.Store(`{"result":{"items":[` + historySessionJSON(11) + `],"owner":"SECRET-VALUE","deep":{"SECRETNAME":1}},"count":4242,"ok":true,"none":null,"` + testVIN + `":"x"}`)
+	body.Store(`{"result":{"items":[` + historySessionJSON(11) + `],"PRIVATEname":"SECRET-VALUE","page":{"DEEPname":1}},"count":4242,"success":true,"error":null,"TOPname":[],"` + testVIN + `":"x"}`)
 	if w := f.get(historyQS); w.Code != 502 || strings.Contains(w.Body.String(), "items") {
 		t.Fatal("accepted or described an unreadable reply", w.Code, w.Body.String())
 	}
 	logs := f.logs.String()
-	for _, want := range []string{"history_unreadable", "missing response and data", "{count:number none:null ok:bool result:{deep:object items:array owner:string} +1}"} {
+	for _, want := range []string{"history_unreadable", "missing response and data", "{?:array ?:string count:number error:null result:{?:string items:array page:object} success:bool}"} {
 		if !strings.Contains(logs, want) {
 			t.Fatal("log lacks", want, logs)
 		}
 	}
-	for _, leaked := range []string{testVIN, "SECRET-VALUE", "SECRETNAME", "4242", historyInvoiceID, "Fixture Site"} {
+	for _, leaked := range []string{testVIN, "SECRET-VALUE", "PRIVATEname", "DEEPname", "TOPname", "4242", historyInvoiceID, "Fixture Site"} {
 		if strings.Contains(logs, leaked) {
-			t.Fatal("logged a value", leaked)
+			t.Fatal("logged private text", leaked)
 		}
 	}
-	many := []string{}
-	for i := range historyShapeNames + 5 {
-		many = append(many, fmt.Sprintf(`"%s":1`, strings.Repeat("a", i+1)))
+	many := []string{`"data":{}`}
+	for i := range historyShapeFields + 4 {
+		many = append(many, fmt.Sprintf(`"k%d":1`, i))
 	}
-	if s := historyShape([]byte(`{` + strings.Join(many, ",") + `}`)); strings.Count(s, ":number") != historyShapeNames || !strings.HasSuffix(s, " +5}") {
+	if s := historyShape([]byte(`{` + strings.Join(many, ",") + `}`)); strings.Count(s, "?:number") != historyShapeFields-1 || !strings.HasPrefix(s, "{+5 ") || !strings.HasSuffix(s, " data:{}}") {
 		t.Fatal("unbounded shape", s)
 	}
 	if s := historyShape([]byte(`{"a":`)); s != "not JSON" {
