@@ -164,7 +164,8 @@ final class ScreenScreenshotTests: XCTestCase {
         try launchDemo()
         try tap("tab.charging")
         try waitForScreen("charging")
-        try tapFirstRow(prefix: "row.charge.")
+        // The totals and the recap can fill the first screenful.
+        try tapFirstRow(prefix: "row.charge.", scrolling: "scroll.charging")
         try waitForScreen("charge-detail")
         capture("charge-detail")
     }
@@ -551,9 +552,12 @@ final class ScreenScreenshotTests: XCTestCase {
         target.tap()
     }
 
-    private func tapFirstRow(prefix: String) throws {
+    private func tapFirstRow(prefix: String, scrolling container: String? = nil) throws {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).firstMatch
+        if let container {
+            for _ in 0..<4 where !(row.exists && row.isHittable) { element(container).swipeUp(velocity: .slow) }
+        }
         let ready = NSPredicate(format: "exists == true AND hittable == true")
         let expectation = XCTNSPredicateExpectation(predicate: ready, object: row)
         guard XCTWaiter.wait(for: [expectation], timeout: 20) == .completed else {
