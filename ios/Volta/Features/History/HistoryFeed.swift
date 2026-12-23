@@ -53,7 +53,7 @@ final class HistoryFeed<Item: Codable & Hashable & Sendable & Identifiable> {
     private(set) var key: AnyHashable?
     private var fetch: Fetch?
     /// When the top of the list was last fetched.
-    private var loadedAt: Date?
+    private(set) var loadedAt: Date?
     /// A page past the first has been appended since the last reload.
     private var hasLoadedMore = false
     private var paginationEpoch = 0

@@ -80,19 +80,39 @@ import XCTest
     func testBillsAreJudgedOnlyAgainstDatesTheirEvidenceCovers() async {
         let model = BilledChargesModel(), key = HistoryLoadKey(range: .sevenDays, vehicleID: 1), bills = [bill("a", at: 165)]
         func since(_ minutes: Double) -> DateRange { DateRange(from: noon.addingTimeInterval(minutes * 60), to: nil) }
-        XCTAssertFalse(model.covers(AnyHashable(key), range: since(0)))
+        XCTAssertNil(model.judged(AnyHashable(key), range: since(0)))
         await model.load(key: key, range: since(0), now: noon, fetch: { _ in Page(items: bills, nextCursor: nil) }, charges: none)
-        XCTAssertTrue(model.covers(AnyHashable(key), range: since(0)))
-        XCTAssertTrue(model.covers(AnyHashable(key), range: since(60)))
+        XCTAssertEqual(model.judged(AnyHashable(key), range: since(0)), since(0))
+        XCTAssertEqual(model.judged(AnyHashable(key), range: since(60)), since(60))
         // The list was refreshed 2.5 hours on, and its bills failed to load: a
         // charge recorded from 2:00 to 3:00 is now in neither list nor evidence.
         await model.load(key: key, range: since(150), now: noon, fetch: { _ in throw VoltaError.notFound }, charges: none)
-        XCTAssertFalse(model.covers(AnyHashable(key), range: since(150)))
+        XCTAssertNil(model.judged(AnyHashable(key), range: since(150)))
         await model.load(key: key, range: since(150), now: noon, fetch: { _ in Page(items: bills, nextCursor: nil) }, charges: none)
-        XCTAssertTrue(model.covers(AnyHashable(key), range: since(150)))
-        XCTAssertFalse(model.covers(AnyHashable(HistoryLoadKey(range: .sevenDays, vehicleID: 2)), range: since(150)))
-        XCTAssertFalse(model.covers(AnyHashable(key), range: all))
-        XCTAssertFalse(model.covers(nil, range: since(150)))
+        XCTAssertEqual(model.judged(AnyHashable(key), range: since(150)), since(150))
+        XCTAssertNil(model.judged(AnyHashable(HistoryLoadKey(range: .sevenDays, vehicleID: 2)), range: since(150)))
+        XCTAssertNil(model.judged(AnyHashable(key), range: all))
+        XCTAssertNil(model.judged(nil, range: since(150)))
+    }
+
+    /// The list failed to refresh for three days while its bills loaded.
+    func testAStaleListIsNotJudgedAgainstNewerBills() async {
+        let day = 1440.0, key = HistoryLoadKey(range: .thirtyDays, vehicleID: 1)
+        func since(_ minutes: Double) -> DateRange { DateRange(from: noon.addingTimeInterval(minutes * 60), to: nil) }
+        // Recorded from a minute before the list's range, so it was never in the list
+        // and starts too early for the newer bills' evidence.
+        let crossing = recorded(1, at: -1, lasting: 31), loaded = noon.addingTimeInterval(30 * day * 60)
+        let bills = [bill("sinceRead", at: 32 * day), bill("whileRead", at: 30 * day - 5), bill("missed", at: 10 * day), bill("crossing", at: 0)]
+        let model = BilledChargesModel()
+        await model.load(key: key, range: since(3 * day), now: loaded.addingTimeInterval(3 * day * 60), fetch: { _ in Page(items: bills, nextCursor: nil) },
+                         charges: { edge, _ in Page(items: [crossing].filter { $0.start >= edge.from! }, nextCursor: nil) })
+        XCTAssertTrue(model.nearby.isEmpty)
+        let judged = model.judged(AnyHashable(key), range: since(0))
+        XCTAssertEqual(judged, since(3 * day))
+        XCTAssertEqual(ids(ChargeEntry.unrecorded(model.sessions, recorded: [], nearby: model.nearby, hasMore: false, range: judged ?? all, asOf: loaded)),
+                       ["billed.missed"])
+        // Every range has the second problem, also one whose start never moves.
+        XCTAssertEqual(ids(ChargeEntry.unrecorded(bills, recorded: [crossing], hasMore: false, range: all, asOf: loaded)), ["billed.missed"])
     }
 
     func testABillThatMovesBetweenPagesIsKeptOnce() async {

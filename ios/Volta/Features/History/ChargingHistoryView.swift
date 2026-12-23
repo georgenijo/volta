@@ -118,8 +118,8 @@ struct ChargingHistoryView: View {
 
     /// Billed sessions the loaded list would otherwise miss.
     private var unrecorded: [ChargeEntry] {
-        guard billed.covers(feed.key, range: feed.range) else { return [] }
-        return ChargeEntry.unrecorded(billed.sessions, recorded: feed.items, nearby: billed.nearby, hasMore: feed.hasMore, range: feed.range)
+        guard let asOf = feed.loadedAt, let range = billed.judged(feed.key, range: feed.range) else { return [] }
+        return ChargeEntry.unrecorded(billed.sessions, recorded: feed.items, nearby: billed.nearby, hasMore: feed.hasMore, range: range, asOf: asOf)
     }
 
     /// Those that pass the same filter and search as the recorded sessions.

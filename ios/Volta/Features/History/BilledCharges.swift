@@ -36,14 +36,16 @@ enum ChargeEntry: Identifiable, Hashable {
     ///
     /// While older recorded pages are still to load, only bills newer than the
     /// oldest loaded session are judged: an earlier one may have a counterpart
-    /// on the next page.
+    /// on the next page. Likewise a bill that ran past `asOf`, when the recorded
+    /// list was read, may have a counterpart that list is too old to hold.
     static func unrecorded(_ billed: [BilledCharge], recorded: [ChargeSummary], nearby: [ChargeSummary] = [],
-                           hasMore: Bool, range: DateRange) -> [ChargeEntry] {
+                           hasMore: Bool, range: DateRange, asOf: Date = .distantFuture) -> [ChargeEntry] {
         let oldest = hasMore ? recorded.map(\.start).min() ?? .distantFuture : .distantPast
         return billed.compactMap { bill in
             guard let start = bill.startedAt, start > oldest,
                   range.from.map({ start >= $0 }) ?? true, range.to.map({ start < $0 }) ?? true else { return nil }
             let end = max(start, bill.endedAt ?? start)
+            guard end < asOf else { return nil }
             let known = (recorded + nearby).contains { charge in
                 // An open session counts for as long as it has run so far.
                 let recordedEnd = charge.end ?? charge.start.addingTimeInterval(charge.durationMin * 60)
@@ -77,14 +79,17 @@ final class BilledChargesModel {
     private var range = DateRange(from: nil, to: nil)
     private var loadedAt: Date?
     private var generation = 0
-    /// Whether these bills can be judged against a list loaded for `list`. A
-    /// relative range moves with the clock: once a refreshed list starts later
-    /// than `nearby` reaches (its own bills failed to load), a recorded charge
-    /// may be in neither, and its bill would look missed.
-    func covers(_ listKey: AnyHashable?, range list: DateRange) -> Bool {
-        guard let key, listKey == AnyHashable(key), list.to == range.to else { return false }
-        guard let from = range.from, let listFrom = list.from else { return list.from == range.from }
-        return listFrom <= from.addingTimeInterval(Self.inside)
+
+    /// The dates in which these bills can be judged against a list loaded for
+    /// `list`; nil when there are none. A relative range moves with the clock,
+    /// and either side can fail to refresh. Where the list starts later than
+    /// `nearby` reaches, a recorded charge may be in neither. Where it starts
+    /// earlier, only bills from this range's start on have `nearby` before them.
+    func judged(_ listKey: AnyHashable?, range list: DateRange) -> DateRange? {
+        guard let key, listKey == AnyHashable(key), list.to == range.to else { return nil }
+        guard let from = range.from, let listFrom = list.from else { return list.from == range.from ? list : nil }
+        guard listFrom <= from.addingTimeInterval(Self.inside) else { return nil }
+        return DateRange(from: max(from, listFrom), to: list.to)
     }
 
     /// How far inside the range's start `nearby` reaches.
